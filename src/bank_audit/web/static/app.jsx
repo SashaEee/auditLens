@@ -9761,7 +9761,9 @@ function AIPage(){
                 Раньше это были четыре ряда: источники, плашка про отчёт, кнопки, оценка. */}
             {m.text&&!(loading&&i===msgs.length-1)&&<div className="ans-foot">
               <div className="ans-acts">
-                {prevQ && !m.notice &&
+                {/* под презентацией кнопки нет: 14.11 её нажали вместо «Презентации», и вопрос
+                    «Собери презентацию по этому отчёту» восемь раз запускал новый сбор отчёта */}
+                {prevQ && !m.notice && !isDeck &&
                   <button type="button" className="btn-export ans-report" onClick={()=>runDeepFromQuick(prevQ)}
                     title="Отчёт по этому вопросу: источники, риски, сверка чисел — 3–5 минут">
                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></svg>

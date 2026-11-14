@@ -1,4 +1,4 @@
-// Собрано из app.jsx (sha256 c9bac4eacd1cb7e6734cf67d614d5db2592af80d49910308bb8825f6df8b3f96): scripts/build_frontend.js. Правьте .jsx, не этот файл.
+// Собрано из app.jsx (sha256 73877d50f50a9ed2816f9d67607b6f439aae2fca2361d4d87e9de57b4afd2e69): scripts/build_frontend.js. Правьте .jsx, не этот файл.
 function _extends() { return _extends = Object.assign ? Object.assign.bind() : function (n) { for (var e = 1; e < arguments.length; e++) { var t = arguments[e]; for (var r in t) ({}).hasOwnProperty.call(t, r) && (n[r] = t[r]); } return n; }, _extends.apply(null, arguments); }
 /* global React, ReactDOM */
 const {
@@ -18982,7 +18982,7 @@ function AIPage() {
       className: "ans-foot"
     }, /*#__PURE__*/React.createElement("div", {
       className: "ans-acts"
-    }, prevQ && !m.notice && /*#__PURE__*/React.createElement("button", {
+    }, prevQ && !m.notice && !isDeck && /*#__PURE__*/React.createElement("button", {
       type: "button",
       className: "btn-export ans-report",
       onClick: () => runDeepFromQuick(prevQ),
