@@ -38,6 +38,14 @@ OBSERVED = "observed"
 LOOPHOLE = "loophole"
 
 _MAX_BANKS = int(os.getenv("GPTR_OWN_BANKS", "4"))
+_MAX_WANTED_BANKS = 10
+
+
+def _bank_cap(plan) -> int:
+    """Сколько банков брать в сбор жалоб: обычно четыре; когда просили «топ-N крупных банков» —
+    все N, но не больше десяти (сводки по банкам идут параллельно, из своего корпуса)."""
+    wanted = int(getattr(plan, "wanted_banks", 0) or 0)
+    return max(_MAX_BANKS, min(wanted, _MAX_WANTED_BANKS))
 _COMPLAINTS_PER_BANK = int(os.getenv("GPTR_OWN_COMPLAINTS", "25"))
 _LOOPHOLES = int(os.getenv("GPTR_OWN_LOOPHOLES", "10"))
 
@@ -586,7 +594,7 @@ def _first_sentence(text_: str) -> str:
 
 def collect_complaints(od: OwnData, plan, scope: dict, question: str) -> None:
     labels = dict(getattr(plan, "subject_labels", None) or {})
-    subjects = [s for s in (getattr(plan, "subjects", None) or []) if s][:_MAX_BANKS]
+    subjects = [s for s in (getattr(plan, "subjects", None) or []) if s][:_bank_cap(plan)]
     if not subjects:
         return
     from .dossier import anchor_of

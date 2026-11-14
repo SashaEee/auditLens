@@ -84,6 +84,9 @@ class ResearchPlan:
     # Вопрос продолжает прошлый отчёт этого разговора: начать с его фактов и
     # добрать недостающее, а не собирать всё заново (research/gptr/memory.py).
     continues: bool = False
+    # «Топ-N крупных банков»: сколько банков просили сравнить (0 — не просили). По нему
+    # сбор жалоб берёт все эти банки, а не первые четыре (own_data._bank_cap).
+    wanted_banks: int = 0
 
     def to_ui_plan(self) -> list[dict]:
         """Для SSE event 'plan' — список шагов для UI."""
@@ -171,6 +174,11 @@ SYSTEM_PROMPT = """Ты — планировщик исследований дл
     ты: task "market_data", в subjects — только Сбер, если о нём спрашивают, конкурентов заранее
     не называй. Подставить вместо лидеров рынка известные крупные банки — ошибка: аудитор
     получит «топ-5» из четырёх привычных имён, а настоящие лидеры по ставке в отчёт не попадут.
+    Исключение НЕ касается КРУПНЕЙШИХ БАНКОВ («банки из топ-10 крупных», «крупнейшие банки»,
+    «системно значимые»): их состав — по размеру банка, он известен. Назови сами столько
+    крупнейших банков России по активам, сколько просят (без числа — пять), Сбер первым;
+    scope "market"; task — по сути вопроса: что говорят и на что жалуются клиенты — complaints,
+    условия и тарифы — compare.
   • "none" — вопрос не про конкретные организации (справка, история, документ регулятора,
     цифры рынка в целом). subjects — пустой список.
   Спрашивают аудиторы Сбера. Вопрос о жалобах, продукте, сервисе, процессе или проверке, где
@@ -615,6 +623,43 @@ _COMPARE_RX = re.compile(
 # Просьба о лидерах рынка: состав «топа» определяют данные, а не план.
 _TOP_RX = re.compile(r"топ[- ]?\d+|\bлидер\w*|\bрейтинг\w*|лучш\w+ (ставк|предложени|услови)\w* на рынке|"
                      r"(позици|мест)\w* .{0,25}(на|в) рынк", re.I)
+# «Топ-N крупных банков», «крупнейшие банки», «системно значимые» — состав по размеру банка,
+# а не лидеры по ставке: он известен заранее, и сравнить просят именно эти банки. Вопрос 14.11
+# «проблематика эквайринга Сбера и других банков из топ-10 крупных банков» план сводил к одному
+# Сберу с задачей «цифры рынка» — сравнения жалоб в отчёте не было бы.
+_SIZE_TOP_RX = re.compile(
+    r"крупн\w*\s+(\w+\s+)?банк|крупнейш\w*|системно значим\w*|\bсзко\b|"
+    r"топ[- ]?\d+\s+(\w+\s+)?банк|банк\w*\s+(\w+\s+){0,2}?из\s+топ[- ]?\d+", re.I)
+# …но «топ-5 банков по ставке» — по-прежнему лидеры по условиям: их решают данные.
+_RATE_TOP_RX = re.compile(r"ставк|доходност|процент\w* по|выгодн|лучш\w+ (услови|предложени)|"
+                          r"кешб[эе]к|кэшб[эе]к", re.I)
+# Голос клиента без слов «жалобы» и «отзывы»: «о чём говорят клиенты в соцсетях», «проблематика».
+_OPINION_RX = re.compile(r"жалоб|отзыв|претенз|недовол|негатив|говор\w+ клиент|пиш\w+ клиент|"
+                         r"клиент\w* (говор|пиш|жалу)|соцсет|социальн\w+ сет|клиентск\w+ (опыт|бол)|"
+                         r"проблемат|проблем\w+ клиент", re.I)
+# Запасной состав, если планировщик не назвал банков сам: системно значимые банки Банка
+# России, примерно по активам. Обычно план называет их сам — это только страховка.
+_LARGEST_BANKS = (("sberbank", "Сбербанк"), ("vtb", "ВТБ"), ("gazprombank", "Газпромбанк"),
+                  ("alfabank", "Альфа-Банк"), ("rshb", "Россельхозбанк"), ("tinkoff", "Т-Банк"),
+                  ("mkb", "Московский кредитный банк"), ("sovcombank", "Совкомбанк"),
+                  ("domrf", "Банк ДОМ.РФ"), ("raiffeisen", "Райффайзенбанк"))
+
+
+def size_top(question: str) -> int:
+    """Сколько крупнейших банков просят сравнить: «топ-10 крупных банков» → 10, «крупнейшие
+    банки» → 5; 0 — вопрос не о крупнейших банках (или о лидерах по ставке)."""
+    q = question or ""
+    if not _SIZE_TOP_RX.search(q) or _RATE_TOP_RX.search(q):
+        return 0
+    m = re.search(r"топ[- ]?(\d+)", q, re.I) or re.search(r"(\d+)\s+(\w+\s+)?крупн", q, re.I)
+    if m:
+        return max(2, min(int(m.group(1)), 10))
+    m = re.search(r"\b(тр|пят[её]р|пят|десят)\w*\s+(\w+\s+)?(крупн|банк)", q, re.I)
+    if m:
+        return {"тр": 3, "пят": 5, "пятёр": 5, "пятер": 5, "десят": 10}.get(m.group(1).lower(), 5)
+    return 5
+
+
 _CHECK_RX = re.compile(
     r"что проверит|что проверять|план проверк|программ\w+ проверк|карт\w+ риск|"
     r"какие риски|риски для|для аудита|как аудитор|точки контрол|что запросить", re.I)
@@ -680,14 +725,22 @@ def enforce_scope(plan: ResearchPlan, question: str, named: list[str] | None = N
                  if s not in family and (s in named_set or _named_in(q, s, labels.get(s, "")))]
 
     task = plan.task if plan.task in TASKS else guess_task(q)
+    # Просят крупнейшие банки — их и сравниваем (см. _SIZE_TOP_RX); о чём говорят клиенты —
+    # это жалобы, а не цифры рынка.
+    biggest = size_top(q)          # «Сбер, ВТБ и другие из топ-10» — тоже: названные войдут в состав
+    if biggest:
+        if task in ("market_data", "explain", "product") and _OPINION_RX.search(q):
+            task = "complaints"
+        elif task in ("market_data", "explain"):
+            task = "compare"
     # Просят лидеров рынка, а конкурентов не называют: кто в лидерах, решают данные
     # витрины «Рынок». Прогон 12.11: на «выдели топ-5 вкладов и позицию Сбера» план
     # выбрал Альфу, Т-Банк, ВТБ и Газпромбанк, и отчёт назвал «пятёркой лидеров» их,
     # а не банки с лучшей ставкой.
-    top_asked = bool(_TOP_RX.search(q)) and not outsiders
+    top_asked = bool(_TOP_RX.search(q)) and not outsiders and not biggest
     if top_asked:
         task = "market_data"
-    if task == "compare" and not asked_compare and not outsiders:
+    if task == "compare" and not asked_compare and not outsiders and not biggest:
         task = guess_task(q)
         if task == "compare":
             task = "product"
@@ -700,7 +753,7 @@ def enforce_scope(plan: ResearchPlan, question: str, named: list[str] | None = N
                   if s in named_set or _named_in(q, s, labels.get(s, "") or
                                                  ("Сбербанк" if s == "sberbank" else s))}
 
-    if (task != "compare" and not asked_compare) or top_asked:
+    if ((task != "compare" and not asked_compare) or top_asked) and not biggest:
         keep = family | set(outsiders) | {s for s in plan.subjects if s in named_set}
         dropped = [s for s in plan.subjects if s not in keep]
         if dropped:
@@ -719,6 +772,9 @@ def enforce_scope(plan: ResearchPlan, question: str, named: list[str] | None = N
         plan.subject_labels.setdefault(plan.anchor, "Сбербанк" if plan.anchor == "sberbank"
                                        else plan.anchor)
 
+    if biggest:
+        _fill_biggest(plan, biggest, outsiders)
+
     family = {x for x in [plan.anchor, *plan.subsidiaries] if x}
     if not plan.subjects:
         plan.scope = "none"
@@ -733,9 +789,52 @@ def enforce_scope(plan: ResearchPlan, question: str, named: list[str] | None = N
         plan.deliverable = "report"
     if plan.deliverable == "report":
         plan.deliverable = next((d for d, rx in _DELIVERABLE_RX if rx.search(q)), "report")
-    if task in ("complaints",) or re.search(r"жалоб|отзыв", q, re.I):
+    if task in ("complaints",) or _OPINION_RX.search(q):
         plan.needs_complaints = True
     return plan
+
+
+# Банки, которых больше нет отдельно: модель по старой памяти ставит их в «топ» (прогон 14.11 —
+# «Открытие», с 01.01.2025 присоединённое к ВТБ).
+_MERGED_BANKS = {"otkritie": "vtb"}
+
+
+def _is_bank(slug: str, label: str) -> bool:
+    from ...ai.llm_utils import BANK_SLUG_TRIGGERS
+    return (slug in BANK_SLUG_TRIGGERS or slug in dict(_LARGEST_BANKS)
+            or bool(re.search(r"банк|bank", f"{slug} {label}", re.I)))
+
+
+def _fill_biggest(plan: ResearchPlan, n: int, named: list[str] | None = None) -> None:
+    """Состав «топ-N крупных банков»: банки, которые назвал план, а если он назвал меньше
+    половины — добор из запасного списка. Сбер — точка отсчёта и первый; всего не больше N
+    банков (дочерние компании Сбера, например Эвотор при эквайринге, в счёт не идут)."""
+    labels = dict(plan.subject_labels or {})
+    subs = set(plan.subsidiaries or [])
+    if not plan.anchor:
+        plan.anchor = "sberbank"
+    # в счёт идут банки: Эвотор, которого план поставил в объекты, а не в дочерние, — не банк
+    banks: list[str] = []
+    for s in plan.subjects:
+        s = _MERGED_BANKS.get(s, s)
+        if s not in subs and s != plan.anchor and s not in banks and _is_bank(s, labels.get(s, "")):
+            banks.append(s)
+    labels.setdefault("vtb", "ВТБ")
+    banks = [s for s in (named or []) if s in banks] + [s for s in banks if s not in (named or [])]
+    if len(banks) + 1 < (n + 1) // 2:
+        for slug, name in _LARGEST_BANKS:
+            if slug != plan.anchor and slug not in banks:
+                banks.append(slug)
+                labels.setdefault(slug, name)
+    banks = banks[:max(0, n - 1)]
+    labels.setdefault(plan.anchor, "Сбербанк" if plan.anchor == "sberbank" else plan.anchor)
+    dropped = [s for s in plan.subjects if s != plan.anchor and s not in subs and s not in banks]
+    if dropped:
+        log.info("[conductor] топ-%s крупных банков: вне состава %s", n, dropped)
+    plan.subjects = [plan.anchor, *banks, *[s for s in plan.subjects if s in subs]]
+    plan.subject_labels = {s: labels.get(s, s) for s in plan.subjects}
+    plan.scope = "market"
+    plan.wanted_banks = n
 
 
 def open_subjects(plan) -> bool:

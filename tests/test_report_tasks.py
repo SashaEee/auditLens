@@ -759,6 +759,63 @@ def test_top_n_with_named_banks_stays_a_comparison():
     assert p.task == "compare" and p.subjects == ["sberbank", "vtb"]
 
 
+# ── «Топ-N крупных банков» — состав по размеру, а не лидеры по ставке (14.11) ──────
+_ACQ = ("Меня интересует основная проблематика, о которой говорят клиенты в соцсетях в отношении "
+        "эквайринга Сбера и других банков из топ-10 крупных банков; подготовь отчет об этом за 2026 год, "
+        "в том числе в динамике, с сравнением банков между собой, и оформи результат в виде презентации")
+
+
+def test_size_top_counts_largest_banks_but_not_rate_leaders():
+    assert C.size_top(_ACQ) == 10
+    assert C.size_top("о чём жалуются клиенты крупнейших банков на эквайринг") == 5
+    assert C.size_top("жалобы на ипотеку у пятёрки крупнейших банков") == 5
+    assert C.size_top("топ-3 крупных банка: проблемы с переводами") == 3
+    assert C.size_top("топ-5 банков по ставке на вклады") == 0               # лидеры по условиям
+    assert C.size_top("Сравни предложения по вкладам, выдели топ-5 и позицию Сбера.") == 0
+    assert C.size_top("кредиты для крупного бизнеса") == 0
+
+
+def test_top10_largest_banks_complaints_compare_all_ten():
+    """Как было на проде 14.11: план дал Сбер и Эвотор с задачей «цифры рынка» — теперь
+    это жалобы десяти крупнейших банков, Эвотор в счёт банков не идёт, презентация остаётся."""
+    p = C._build_plan_from_dict({
+        "intent": "acq", "task": "market_data", "scope": "sber", "anchor": "sberbank",
+        "subjects": ["sberbank", "evotor"], "subject_labels": {"sberbank": "Сбербанк", "evotor": "Эвотор"},
+        "topics": ["жалобы"], "queries": [{"q": "эквайринг жалобы 2026"}], "deliverable": "deck"}, _ACQ)
+    C.enforce_scope(p, _ACQ, ["sberbank"])
+    assert p.task == "complaints" and p.scope == "market" and p.wanted_banks == 10
+    assert p.subjects[0] == "sberbank" and len(p.subjects) == 10 and "evotor" not in p.subjects
+    assert {"vtb", "gazprombank", "alfabank"} <= set(p.subjects)
+    assert p.needs_complaints and p.deliverable == "deck"
+    assert p.subject_labels["gazprombank"] == "Газпромбанк"
+
+
+def test_top_n_keeps_banks_the_plan_named_and_named_ones_first():
+    q = "Сбер, ВТБ и другие банки из топ-5 крупных: на что жалуются клиенты в переводах"
+    p = C._build_plan_from_dict({
+        "intent": "x", "task": "complaints", "scope": "market", "anchor": "sberbank",
+        "subjects": ["sberbank", "alfabank", "vtb", "tinkoff", "gazprombank", "sovcombank", "rshb"],
+        "subject_labels": {"sberbank": "Сбербанк", "vtb": "ВТБ", "alfabank": "Альфа-Банк", "tinkoff": "Т-Банк",
+                           "gazprombank": "Газпромбанк", "sovcombank": "Совкомбанк", "rshb": "РСХБ"},
+        "topics": ["переводы"], "queries": [{"q": "переводы жалобы"}]}, q)
+    C.enforce_scope(p, q, ["sberbank", "vtb"])
+    assert p.subjects == ["sberbank", "vtb", "alfabank", "tinkoff", "gazprombank"]   # банки плана, не запасной список
+    p2 = C._build_plan_from_dict({"intent": "x", "task": "complaints", "scope": "market", "anchor": "sberbank",
+                                  "subjects": ["sberbank", "otkritie", "vtb", "alfabank"],
+                                  "subject_labels": {"otkritie": "Открытие", "vtb": "ВТБ"}, "topics": ["t"],
+                                  "queries": [{"q": "q"}]}, q)
+    C.enforce_scope(p2, q, ["sberbank", "vtb"])
+    assert "otkritie" not in p2.subjects and p2.subjects.count("vtb") == 1    # «Открытие» — в составе ВТБ
+    assert p.task == "complaints" and p.wanted_banks == 5
+
+
+def test_own_complaints_take_all_requested_banks_up_to_ten():
+    assert own_data._bank_cap(SimpleNamespace()) == own_data._MAX_BANKS
+    assert own_data._bank_cap(SimpleNamespace(wanted_banks=10)) == 10
+    assert own_data._bank_cap(SimpleNamespace(wanted_banks=25)) == 10
+    assert own_data._bank_cap(SimpleNamespace(wanted_banks=2)) == own_data._MAX_BANKS
+
+
 # ── Жалобы — дополнение, когда спрашивали не о них ──────────────────────────
 def test_voice_section_is_supporting_unless_complaints_were_asked():
     from types import SimpleNamespace
