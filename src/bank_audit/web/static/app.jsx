@@ -8740,8 +8740,9 @@ function AIPage(){
   const ackRef=useRef(null);      // прогон, итог которого осталось подтвердить, когда вкладка на экране
   // Сервер ждёт подтверждения, что итог показан человеку; без него через полминуты напишет в
   // колокольчик. Подтверждаем, только когда вкладка на экране: в фоне итог никто не видит.
-  const tryAck=()=>{ const id=ackRef.current; if(!id||document.hidden) return; ackRef.current=null;
-    fetch(`/api/ai/runs/${id}/ack`,{method:"POST"}).catch(()=>{}); };
+  const ackRun=(id)=>fetch(`/api/ai/runs/${id}/ack`,{method:"POST"})
+    .then(()=>{ try{ window.dispatchEvent(new Event("al-ai-acked")); }catch{} }).catch(()=>{});
+  const tryAck=()=>{ const id=ackRef.current; if(!id||document.hidden) return; ackRef.current=null; ackRun(id); };
   const postStop=(id,why)=>{ const ctl=new AbortController(), t=setTimeout(()=>ctl.abort(),12000);
     return fetch(`/api/ai/runs/${id}/stop`,{method:"POST",headers:{"Content-Type":"application/json"},
       body:JSON.stringify({why}),signal:ctl.signal}).finally(()=>clearTimeout(t)); };
@@ -9402,6 +9403,7 @@ function AIPage(){
           err:"На этот вопрос ответа нет: прогон прервался раньше, чем появился текст."});
       setMsgs(mapped); setSessionId(sid); setActiveCite(null); setHoverCite(null);
       landOnAnswer();
+      awaySeen(r=>r.session_id===sid);
     }catch{}
   };
   openSessionRef.current=openSession;
@@ -9414,8 +9416,10 @@ function AIPage(){
   };
   const awayDrop=(r)=>{
     awayHid.current.add(r.run_id); setAway(a=>a.filter(x=>x.run_id!==r.run_id));
-    if(r.state!=="running") fetch(`/api/ai/runs/${r.run_id}/ack`,{method:"POST"}).catch(()=>{});
+    if(r.state!=="running") ackRun(r.run_id);
   };
+  // отчёт или разговор открыли другим путём (колокольчик, история) — строка о нём не нужна
+  const awaySeen=(pred)=>awayRef.current.filter(r=>r.state!=="running"&&!awayHid.current.has(r.run_id)&&pred(r)).forEach(awayDrop);
   const awayRedo=(r)=>{ awayDrop(r); send(r.question); };
   // пока на стартовой висит «продолжает собираться» — раз в 20 секунд смотрим, не готов ли
   const awayLive=away.some(r=>r.state==="running");
@@ -9444,6 +9448,7 @@ function AIPage(){
                 gapsList:((p.gaps||{}).missing||[]).map(g=>g.attribute||g),...savedRun(null,p)}]);
       setSessionId(r.session_id||null); setActiveCite(null); setHoverCite(null);
       landOnAnswer();
+      awaySeen(x=>x.report_id===rid);
     }catch{}
   };
   // Отчёт по ссылке: из колокольчика («С вами поделились отчётом») или #ai?report=ID.
@@ -9670,9 +9675,13 @@ function AIPage(){
                     <article className="dr-doc-main" ref={(el)=>{ m._mainEl=el; }}>
                       <ClaimFlagWrap q={msgs[0]&&msgs[0].text} sessionId={sessionId}
                                       mode={m.mode} reportId={m.report_id}>
-                        {renderMD(m.text, m.sources, m.charts, m.viz, {streaming})}
+                        {renderMD(m.files&&m.files.length?stripFileMarks(m.text,m.files):m.text, m.sources, m.charts, m.viz, {streaming})}
                       </ClaimFlagWrap>
                       {streaming && m.text && <span className="dr-type-caret"/>}
+                      {/* Файл, собранный в том же прогоне (презентацию просили в самом вопросе), —
+                          карточкой «Скачать». Раньше в отчёте стояло только имя файла текстом:
+                          14.11 человек, не найдя файла, пошёл нажимать «Презентация» под отчётом. */}
+                      <AgentFiles files={m.files}/>
                       {/* Charts-wrap внизу: только графики БЕЗ [[CHART:N]] маркера. */}
                       {(()=>{
                         const usedIdx = new Set();
@@ -19458,6 +19467,8 @@ function Shell(){
     return ()=>{ clearInterval(t); document.removeEventListener("visibilitychange",onVis); };
   },[loadBell]);
   const loadSay=loadBell;
+  useEffect(()=>{ const h=()=>{ setBellToast(t=>t&&(t.kind==="ai_ready"||t.kind==="ai_cut")?null:t); loadBell(); };
+    window.addEventListener("al-ai-acked",h); return ()=>window.removeEventListener("al-ai-acked",h); },[loadBell]);
   const bellSeen=(id)=>{ try{ if(id) localStorage.setItem(BELL_SEEN,String(Math.max(id,+(localStorage.getItem(BELL_SEEN)||0)))); }catch{} setBellToast(null); };
   const toggleBell=()=>{ setNavOpen(false); setSayOpen(null); setBellOpen(o=>!o); if(bell.last) bellSeen(bell.last.id); };
   // «Подключите почту» из «С прошлого визита» — сразу в настройки писем

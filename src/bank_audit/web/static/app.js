@@ -1,4 +1,4 @@
-// Собрано из app.jsx (sha256 73877d50f50a9ed2816f9d67607b6f439aae2fca2361d4d87e9de57b4afd2e69): scripts/build_frontend.js. Правьте .jsx, не этот файл.
+// Собрано из app.jsx (sha256 2b429cf2dfa742b4d55755605642a88fd90a8b97199c978631666492b127ccb6): scripts/build_frontend.js. Правьте .jsx, не этот файл.
 function _extends() { return _extends = Object.assign ? Object.assign.bind() : function (n) { for (var e = 1; e < arguments.length; e++) { var t = arguments[e]; for (var r in t) ({}).hasOwnProperty.call(t, r) && (n[r] = t[r]); } return n; }, _extends.apply(null, arguments); }
 /* global React, ReactDOM */
 const {
@@ -17000,13 +17000,18 @@ function AIPage() {
   const ackRef = useRef(null); // прогон, итог которого осталось подтвердить, когда вкладка на экране
   // Сервер ждёт подтверждения, что итог показан человеку; без него через полминуты напишет в
   // колокольчик. Подтверждаем, только когда вкладка на экране: в фоне итог никто не видит.
+  const ackRun = id => fetch(`/api/ai/runs/${id}/ack`, {
+    method: "POST"
+  }).then(() => {
+    try {
+      window.dispatchEvent(new Event("al-ai-acked"));
+    } catch {}
+  }).catch(() => {});
   const tryAck = () => {
     const id = ackRef.current;
     if (!id || document.hidden) return;
     ackRef.current = null;
-    fetch(`/api/ai/runs/${id}/ack`, {
-      method: "POST"
-    }).catch(() => {});
+    ackRun(id);
   };
   const postStop = (id, why) => {
     const ctl = new AbortController(),
@@ -18308,6 +18313,7 @@ function AIPage() {
       setActiveCite(null);
       setHoverCite(null);
       landOnAnswer();
+      awaySeen(r => r.session_id === sid);
     } catch {}
   };
   openSessionRef.current = openSession;
@@ -18323,10 +18329,10 @@ function AIPage() {
   const awayDrop = r => {
     awayHid.current.add(r.run_id);
     setAway(a => a.filter(x => x.run_id !== r.run_id));
-    if (r.state !== "running") fetch(`/api/ai/runs/${r.run_id}/ack`, {
-      method: "POST"
-    }).catch(() => {});
+    if (r.state !== "running") ackRun(r.run_id);
   };
+  // отчёт или разговор открыли другим путём (колокольчик, история) — строка о нём не нужна
+  const awaySeen = pred => awayRef.current.filter(r => r.state !== "running" && !awayHid.current.has(r.run_id) && pred(r)).forEach(awayDrop);
   const awayRedo = r => {
     awayDrop(r);
     send(r.question);
@@ -18379,6 +18385,7 @@ function AIPage() {
       setActiveCite(null);
       setHoverCite(null);
       landOnAnswer();
+      awaySeen(x => x.report_id === rid);
     } catch {}
   };
   // Отчёт по ссылке: из колокольчика («С вами поделились отчётом») или #ai?report=ID.
@@ -18840,10 +18847,12 @@ function AIPage() {
         sessionId: sessionId,
         mode: m.mode,
         reportId: m.report_id
-      }, renderMD(m.text, m.sources, m.charts, m.viz, {
+      }, renderMD(m.files && m.files.length ? stripFileMarks(m.text, m.files) : m.text, m.sources, m.charts, m.viz, {
         streaming
       })), streaming && m.text && /*#__PURE__*/React.createElement("span", {
         className: "dr-type-caret"
+      }), /*#__PURE__*/React.createElement(AgentFiles, {
+        files: m.files
       }), (() => {
         const usedIdx = new Set();
         (m.text || "").replace(/\[\[CHART:(\d+)\]\]/g, (_, n) => {
@@ -41258,6 +41267,14 @@ function Shell() {
     };
   }, [loadBell]);
   const loadSay = loadBell;
+  useEffect(() => {
+    const h = () => {
+      setBellToast(t => t && (t.kind === "ai_ready" || t.kind === "ai_cut") ? null : t);
+      loadBell();
+    };
+    window.addEventListener("al-ai-acked", h);
+    return () => window.removeEventListener("al-ai-acked", h);
+  }, [loadBell]);
   const bellSeen = id => {
     try {
       if (id) localStorage.setItem(BELL_SEEN, String(Math.max(id, +(localStorage.getItem(BELL_SEEN) || 0))));
