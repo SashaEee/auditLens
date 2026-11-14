@@ -1,4 +1,4 @@
-// Собрано из app.jsx (sha256 970a844a419fc1fd36f70ac0c2f0cd42816e8ed91435d256632dd91802a5e3e6): scripts/build_frontend.js. Правьте .jsx, не этот файл.
+// Собрано из app.jsx (sha256 376750599e2460b76bac7fdb930d22893b976d6ca106e42fb3faf967631ee999): scripts/build_frontend.js. Правьте .jsx, не этот файл.
 function _extends() { return _extends = Object.assign ? Object.assign.bind() : function (n) { for (var e = 1; e < arguments.length; e++) { var t = arguments[e]; for (var r in t) ({}).hasOwnProperty.call(t, r) && (n[r] = t[r]); } return n; }, _extends.apply(null, arguments); }
 /* global React, ReactDOM */
 const {
@@ -15071,7 +15071,8 @@ function RunDone({
   const tools = kind !== "report" ? collapseTools(m.tools) : [];
   const rich = kind === "report" && !!(m.understood || (m.contract || []).length || m.factStats || m.progress || m.timings || (m.outline || []).length);
   const can = steps.length > 0 || rich;
-  if (!sum && !tools.length && !can || end === "failed" && !can) return null;
+  // нечего раскрывать: строка «как получен отчёт» без содержимого и сбой без шагов не нужны
+  if (!sum && !tools.length && !can || !can && (end === "failed" || kind === "report" && end === "ok")) return null;
   const took = kind === "report" ? tracePhases(m) : {};
   const head = /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement(Orb, {
     state: "idle",

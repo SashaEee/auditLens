@@ -7505,7 +7505,8 @@ function RunDone({m,kind}){
   const tools=kind!=="report"?collapseTools(m.tools):[];
   const rich=kind==="report"&&!!(m.understood||(m.contract||[]).length||m.factStats||m.progress||m.timings||(m.outline||[]).length);
   const can=steps.length>0||rich;
-  if((!sum&&!tools.length&&!can)||(end==="failed"&&!can)) return null;
+  // нечего раскрывать: строка «как получен отчёт» без содержимого и сбой без шагов не нужны
+  if((!sum&&!tools.length&&!can)||(!can&&(end==="failed"||(kind==="report"&&end==="ok")))) return null;
   const took=kind==="report"?tracePhases(m):{};
   const head=<>
     <Orb state="idle" size={16} still tone={end==="ok"||end==="stopped"?"mute":"accent"}/>
