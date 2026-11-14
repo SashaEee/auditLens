@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Optional
 from fastapi import FastAPI, Query, BackgroundTasks, HTTPException, Depends, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from sqlalchemy import text
@@ -14,7 +14,7 @@ from sse_starlette.sse import EventSourceResponse
 from .. import db
 from .. import categories as cat_meta
 from ..config import Settings
-from ..ai.analyst import stream_analysis
+from ..ai.analyst import resolve_route, stream_analysis
 from ..ai.clarify import generate_clarifications, build_enriched_question
 from .demo_stream import is_demo_mode_active, find_demo_response, stream_demo_response
 from ..notifier.alerts import alerts_background_loop
@@ -126,6 +126,9 @@ async def lifespan(app: FastAPI):
             await asyncio.to_thread(loophole_repo.reap_stale_runs)
         except Exception:
             log.warning("[lifespan] reap_stale_runs failed", exc_info=True)
+        # Прогоны ИИ-помощника, которые оборвал прошлый перезапуск: итог в
+        # журнал и уведомление тому, кто ждал отчёт. В фоне: старт не ждёт базу.
+        asyncio.create_task(_ai_reconcile_later())
         # «Аудит сети ВСП»: расчёт (десятки мегабайт) и счётчики грузим заранее, в фоне, — первый посетитель
         # после запуска не ждёт. Ошибки внутри не роняют старт: вкладка загрузит всё сама по первому запросу.
         try:
@@ -136,6 +139,15 @@ async def lifespan(app: FastAPI):
             log.warning("[lifespan] vsp warm failed", exc_info=True)
         yield
     finally:
+        # Идущие прогоны ИИ-помощника перезапуск обрывает: пусть сохранят, что
+        # успели, с причиной «обновление сервиса» — человеку скажем честно.
+        try:
+            from . import ai_runs
+            cut = await ai_runs.shutdown()
+            if cut:
+                log.warning("[lifespan] остановка сервиса оборвала прогонов помощника: %d", cut)
+        except Exception:
+            log.warning("[lifespan] ai_runs shutdown failed", exc_info=True)
         await mcp_stack.aclose()
         for t in tasks:
             t.cancel()
@@ -5356,6 +5368,10 @@ class ChatRequest(BaseModel):
     route: Optional[str] = None
     route_by: Optional[str] = None
     resend: bool = False                 # тот же вопрос с другой глубиной: в историю дважды не писать
+    # Клиент умеет подключаться к прогону заново (web/ai_runs.py): тогда обрыв
+    # соединения прогон не останавливает. Вкладка со старым клиентом признака не
+    # шлёт — для неё обрыв по-прежнему означает остановку (её «Остановить» — это обрыв).
+    detach: bool = False
 
 
 async def _title_later(report_id: int, session_id: int | None, question: str,
@@ -5375,19 +5391,21 @@ async def _title_later(report_id: int, session_id: int | None, question: str,
         log.warning("название отчёта %s не составлено", report_id, exc_info=True)
 
 
-async def _persisting_stream(inner, username: str, session_id: int, question: str):
+async def _persisting_stream(inner, username: str, session_id: int, question: str, *, run=None):
     """Оборачивает stream_analysis: прозрачно проксирует SSE-события, попутно
     копит финальный ответ+источники и по завершении сохраняет сообщение ассистента
     и (для содержательных ответов) отчёт. Копим так же, как фронт: text-чанки +
     report_replace (перекрывает) + sources.
+
+    run — прогон из реестра (web/ai_runs.py), передаётся ЯВНО: поток исполняется
+    отдельной задачей и не привязан к соединению. Из него берётся причина
+    остановки, в него кладётся итог (готов / остановлен / сорвался, номер отчёта).
     """
     # Метка разбора уже поставлена эндпоинтом — здесь только запоминаем её,
     # чтобы в конце привязать сохранённый отчёт к прочитанным страницам
     # (в момент чтения номера отчёта ещё не существует).
-    run_id = runctx.current_run_id()
+    run_id = (run.run_id if run is not None else None) or runctx.current_run_id()
 
-    # Сразу отдаём фронту session_id, чтобы следующий вопрос продолжил эту сессию.
-    yield json.dumps({"type": "session", "session_id": session_id}, ensure_ascii=False)
     parts: list[str] = []
     lead_parts: list[str] = []   # резюме и план проверки приходят последними, а стоят первыми
     replaced: Optional[str] = None
@@ -5446,10 +5464,22 @@ async def _persisting_stream(inner, username: str, session_id: int, question: st
             body.strip().startswith(FAIL_PREFIXES) or (mode == "deep" and len(body.strip()) < 300))
         status = ("failed" if failed or not (body and body.strip()) and finished
                   else "ok" if finished else "stopped")
-        userdata.log_event(username, "ai_run_end",
-                           {"status": status, "mode": mode, "elapsed_s": elapsed,
-                            "session_id": session_id, "body_len": len((body or "").strip()),
-                            **route_info})
+        # Почему прогон не дошёл до конца: человек остановил, сменил глубину,
+        # никто не слушал дольше предела, сервис перезапускался. Без причины
+        # остановку не отличить от обрыва — а человеку и «Пульсу» это разное.
+        why = (run.why if run is not None else None) if not finished else None
+        end = {"status": status, "mode": mode, "elapsed_s": elapsed,
+               "session_id": session_id, "body_len": len((body or "").strip()),
+               **route_info}
+        if run_id:
+            end["run_id"] = run_id
+        if why:
+            end["why"] = why
+        if run is not None and run.listeners == 0:
+            end["unattended"] = True      # дособран (или остановлен), когда никто не смотрел
+        userdata.log_event(username, "ai_run_end", end)
+        if run is not None:
+            run.status = status
         if not (body and body.strip()):
             return None
         try:
@@ -5470,11 +5500,14 @@ async def _persisting_stream(inner, username: str, session_id: int, question: st
                              "verification": verification, "gaps": gaps,
                              "ranking": ranking, "insights": insights,
                              "status": status, "elapsed_s": elapsed,
+                             "stop_reason": why,
                              "files": files or None,
                              "plan": plan_info, "timings": timings,
                              "trace": rec.trace or None, "run": rec.run or None,
                              "payload_v": 2},
                     banks=banks, title=saved_title)
+                if run is not None:
+                    run.report_id, run.title = report_id, saved_title
                 if report_title:
                     userdata.title_session_from_report(session_id, report_title)
                 else:
@@ -5491,6 +5524,8 @@ async def _persisting_stream(inner, username: str, session_id: int, question: st
                     pass
             meta = {"sources": sources, "mode": mode, "report_id": report_id,
                     "status": status, "elapsed_s": elapsed}
+            if why:
+                meta["stop_reason"] = why
             if engine:
                 meta["engine"] = engine
             if tools_used:
@@ -5520,6 +5555,10 @@ async def _persisting_stream(inner, username: str, session_id: int, question: st
             return None
 
     try:
+        # Сразу отдаём фронту session_id, чтобы следующий вопрос продолжил эту сессию.
+        # Внутри try: остановка на первом же событии тоже должна записать итог
+        # прогона — иначе заказ остаётся в журнале без конца.
+        yield json.dumps({"type": "session", "session_id": session_id}, ensure_ascii=False)
         async for ev in inner:
             internal = False
             try:
@@ -5644,11 +5683,42 @@ async def ai_analyze(req: ChatRequest, user: CurrentUser = Depends(get_current_u
                                    headers={"Cache-Control": "no-cache, no-transform",
                                             "X-Accel-Buffering": "no", "Content-Encoding": "identity"})
 
+    username = user.username
+    from . import ai_runs
+    from ..ai import router as _ai_router
+    # Чем отвечать, решаем ДО запуска: от маршрута зависит, можно ли вообще
+    # начинать (не больше одного идущего отчёта на человека). Обычно маршрут
+    # приходит с запросом — его выбрал шаг подготовки или человек.
+    route, route_by = req.route, req.route_by
+    if req.deck_report_id:
+        effective = "deck"
+    elif route in _ai_router.ROUTES:
+        effective = _ai_router.guard(route, req.history)
+    else:
+        route, route_by = await resolve_route(req.question, req.history, req.force_deep)
+        effective = route
+    # Новый запрос в том же разговоре останавливает прежний прогон: смена
+    # глубины («Нужен отчёт», «Хватит короткого»), «Собрать заново», повтор.
+    # Ждём, пока он сохранит, что успел: иначе ответы в истории перепутаются.
+    same = ai_runs.running_in_session(username, req.session_id)
+    if effective == "report":
+        busy = [r for r in ai_runs.running_reports(username) if r not in same]
+        if busy:
+            # Два отчёта одного человека одновременно не собираем: каждый — это
+            # минуты работы и заметные деньги, а второй почти всегда запущен
+            # по ошибке (не увидел, что первый ещё идёт).
+            return JSONResponse(status_code=409, content={
+                "detail": "У вас уже собирается отчёт. Дождитесь его или остановите.",
+                "busy": busy[0].public()})
+    for prev in same:
+        await ai_runs.stop_and_wait(
+            prev, "redo" if req.fresh else "switch" if req.resend else "superseded")
+
     # Персонализация: заводим/продолжаем сессию истории, сохраняем вопрос,
     # обновляем профиль интересов, логируем событие (всё best-effort — не должно
     # уронить ответ, если БД недоступна).
-    username = user.username
     session_id = req.session_id
+    run_id = runctx.new_run_id()
     try:
         userdata.touch_user(username, user.name)
         session_id = userdata.get_or_create_session(username, req.session_id, req.question)
@@ -5661,34 +5731,71 @@ async def ai_analyze(req: ChatRequest, user: CurrentUser = Depends(get_current_u
         # Режим здесь ещё НЕ известен: «глубоко или быстро» решает маршрутизатор
         # уже в процессе, а флаг запроса — только пожелание. Фактический режим
         # ложится в chat_message.meta, оттуда его и читает карточка человека.
+        # run_id и node — чтобы после перезапуска сервиса найти прогоны, которые
+        # он оборвал (ai_query без ai_run_end с тем же run_id), и сказать о них.
         userdata.log_event(username, "ai_query",
                            {"question": req.question, "session_id": session_id,
                             "deep_requested": bool(req.force_deep),
-                            "route_requested": req.route, "route_by": req.route_by, **signals})
+                            "route_requested": req.route, "route_by": req.route_by,
+                            "route": effective, "run_id": run_id, "node": _ai_node(),
+                            **signals})
     except Exception:
         log.warning("[ai_analyze] pre-persist failed", exc_info=True)
 
-    # Метку разбора ставим ЗДЕСЬ, до создания генератора: контекст задачи
+    # Метку разбора ставим ЗДЕСЬ, до создания задачи прогона: контекст задачи
     # копируется в момент её создания, поэтому отметка, поставленная выше по
     # стеку, доходит до всех порождённых задач — включая агентов deep-research.
-    run_id = runctx.set_origin(kind="report", username=username,
-                               session_id=session_id, question=req.question)
+    runctx.set_origin(kind="report", username=username, session_id=session_id,
+                      question=req.question, run_id=run_id)
 
     from ..research.gptr import memory as _report_memory
     inner = stream_analysis(req.question, req.history, force_deep=req.force_deep,
                             session_hint=(f"{user.username}-{session_id}"
                                           if session_id else user.username),
                             deck_report_id=req.deck_report_id, fresh=bool(req.fresh),
-                            route=req.route, route_by=req.route_by)
-    gen = (_persisting_stream(inner, username, session_id, req.question)
+                            route=route, route_by=route_by)
+    # Прогон идёт отдельной задачей и не зависит от этого соединения
+    # (web/ai_runs.py): ответ на запрос только читает его буфер. Состояние
+    # прогона передаём явно — и в сохраняющий поток, и в реестр.
+    run = ai_runs.Run(run_id=run_id, username=username, session_id=session_id,
+                      question=req.question, route=effective, detach=bool(req.detach))
+    gen = (_persisting_stream(inner, username, session_id, req.question, run=run)
            if session_id else _report_memory.without_event(inner))
+    ai_runs.start(run, gen)
+    return _ai_run_response(run)
 
-    # Deep-research pipeline идёт 90-300s. Между phase-событиями могут быть
-    # длинные паузы (LLM-запросы по 30-60s). Без keep-alive проксики/браузер
-    # рвут idle-соединение. ping=10 шлёт SSE-комментарий ':\n\n' каждые 10s —
-    # это валидный SSE no-op, фронт игнорирует, прокси-таймауты не срабатывают.
+
+async def _ai_reconcile_later() -> None:
+    try:
+        n = await asyncio.to_thread(_ai_reconcile_lost)
+        if n:
+            log.warning("[ai_runs] прошлый перезапуск оборвал прогонов: %d — людям сказано", n)
+    except Exception:  # noqa: BLE001 — нет базы или миграций: старту это не мешает
+        log.info("[ai_runs] сверка оборванных прогонов не выполнена", exc_info=True)
+
+
+def _ai_node() -> str:
+    """Отметка «этот экземпляр сервиса»: по ней после перезапуска ищем только
+    свои оборванные прогоны, а не прогоны соседнего стенда с той же базой."""
+    import hashlib
+    import socket
+    return hashlib.sha1(f"{socket.gethostname()}|{os.getcwd()}".encode()).hexdigest()[:10]
+
+
+def _ai_run_response(run, after: int = 0):
+    """Поток событий прогона, начиная с события № after.
+
+    Deep-research pipeline идёт 90-300s. Между phase-событиями могут быть
+    длинные паузы (LLM-запросы по 30-60s). Без keep-alive проксики/браузер
+    рвут idle-соединение. ping=10 шлёт SSE-комментарий ':\n\n' каждые 10s —
+    это валидный SSE no-op, фронт игнорирует, прокси-таймауты не срабатывают;
+    по тем же пингам клиент понимает, что соединение живо.
+    """
+    from starlette.background import BackgroundTask
+    from . import ai_runs
+    sub = ai_runs.subscribe(run, after)
     return EventSourceResponse(
-        gen,
+        sub,
         media_type="text/event-stream",
         ping=10,
         headers={
@@ -5698,7 +5805,138 @@ async def ai_analyze(req: ChatRequest, user: CurrentUser = Depends(get_current_u
             # Длинный response — гарантируем без сжатия, которое тоже буферизует
             "Content-Encoding": "identity",
         },
+        # генератор, оставшийся на yield после разрыва, закрываем сразу: иначе
+        # слушатель числился бы подключённым до сборки мусора
+        background=BackgroundTask(sub.aclose),
     )
+
+
+# ── Прогоны ИИ-помощника: подключиться заново, остановить, что идёт ──────────
+# Прогон не привязан к соединению (web/ai_runs.py). Эти адреса — всё, что нужно
+# клиенту, чтобы вернуться к нему после обрыва связи или перезагрузки страницы.
+
+def _ai_run_fate(username: str, run_id: str) -> dict | None:
+    """Что стало с прогоном, которого нет в памяти: окончился раньше (итог —
+    в событии ai_run_end) либо оборван перезапуском сервиса (итога нет)."""
+    try:
+        rows = q("""
+            SELECT kind, payload, ts FROM user_event
+             WHERE username = :u AND kind IN ('ai_query', 'ai_run_end')
+               AND payload->>'run_id' = :r
+             ORDER BY ts""", {"u": username, "r": run_id})
+    except Exception:  # noqa: BLE001 — нет базы: о судьбе прогона сказать нечего
+        return None
+    asked = next((r for r in rows if r["kind"] == "ai_query"), None)
+    end = next((r for r in rows if r["kind"] == "ai_run_end"), None)
+    if not asked and not end:
+        return None
+    ap, ep = (asked or {}).get("payload") or {}, (end or {}).get("payload") or {}
+    out = {"run_id": run_id, "session_id": ap.get("session_id") or ep.get("session_id"),
+           "question": ap.get("question") or "", "route": ap.get("route") or ep.get("route"),
+           "report_id": None, "title": None}
+    if end:
+        st = ep.get("status")
+        out.update(state={"ok": "done", "failed": "failed"}.get(st, "stopped"), why=ep.get("why"))
+    else:
+        out.update(state="stopped", why="restart")
+    return out
+
+
+class AiRunStopIn(BaseModel):
+    why: Optional[str] = None       # user | switch | redo — что нажал человек
+
+
+@app.get("/api/ai/runs")
+async def ai_runs_list(mark: Optional[str] = None,
+                       user: CurrentUser = Depends(get_current_user)):
+    """Что показать человеку при возвращении: его прогоны, которые ещё идут, и
+    окончившиеся, итог которых он не видел. mark — прогон, который помнит
+    вкладка: если сервис о нём не знает, говорим, чем он кончился."""
+    from . import ai_runs
+    runs = ai_runs.active(user.username)
+    lost = None
+    if mark and not ai_runs.get(mark, user.username):
+        lost = await asyncio.to_thread(_ai_run_fate, user.username, mark[:32])
+    return {"runs": runs, "mark": lost}
+
+
+@app.get("/api/ai/runs/{run_id}/stream")
+async def ai_run_stream(run_id: str, after: int = 0,
+                        user: CurrentUser = Depends(get_current_user)):
+    """Подключиться к прогону: события с № after. Идущий прогон продолжает
+    отдавать ход работы, оконченный — отдаёт остаток и итог."""
+    from . import ai_runs
+    run = ai_runs.get(run_id, user.username)
+    if run is None or (not run.running and run.n_events and not run.events):
+        # в памяти прогона нет (сервис перезапускался) или буфер уже сброшен:
+        # итог — в истории; клиенту говорим, чем кончилось
+        fate = run.public() if run is not None else await asyncio.to_thread(
+            _ai_run_fate, user.username, run_id[:32])
+        return JSONResponse(status_code=410 if fate else 404,
+                            content={"detail": "run_gone", "run": fate})
+    return _ai_run_response(run, max(0, after))
+
+
+@app.post("/api/ai/runs/{run_id}/stop")
+async def ai_run_stop(run_id: str, req: AiRunStopIn,
+                      user: CurrentUser = Depends(get_current_user)):
+    """Явная остановка прогона: «Остановить», смена глубины ответа, «Собрать
+    заново». Разрыв соединения остановкой не считается."""
+    from . import ai_runs
+    run = ai_runs.get(run_id, user.username)
+    if run is None:
+        raise HTTPException(404, "прогон не найден")
+    why = req.why if req.why in ("user", "switch", "redo") else "user"
+    stopped = await ai_runs.stop_and_wait(run, why)
+    ai_runs.ack(run)                 # человек сам остановил — напоминать не о чем
+    return {"ok": True, "stopped": stopped, "state": run.state, "why": run.why,
+            "report_id": run.report_id}
+
+
+@app.post("/api/ai/runs/{run_id}/ack")
+async def ai_run_ack(run_id: str, user: CurrentUser = Depends(get_current_user)):
+    """Клиент показал итог прогона человеку: строка «отчёт готов — открыть» и
+    уведомление в колокольчике больше не нужны."""
+    from . import ai_runs
+    run = ai_runs.get(run_id, user.username)
+    if run is not None:
+        await asyncio.to_thread(ai_runs.ack, run)
+    return {"ok": True}
+
+
+def _ai_reconcile_lost() -> int:
+    """После запуска: прогоны, которые оборвал прошлый перезапуск (заказ есть,
+    итога нет), получают итог «оборван обновлением сервиса», а человек, ждавший
+    отчёт, — уведомление. Мягкая остановка пишет это сама (ai_runs.shutdown);
+    здесь — страховка на случай, когда процесс убит без остановки."""
+    from . import ai_runs, notices
+    rows = q("""
+        SELECT a.username, a.payload FROM user_event a
+         WHERE a.kind = 'ai_query' AND a.ts > now() - interval '3 hours'
+           AND a.payload->>'node' = :node AND a.payload->>'run_id' IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM user_event e
+                            WHERE e.kind = 'ai_run_end' AND e.username = a.username
+                              AND e.ts >= a.ts
+                              AND e.payload->>'run_id' = a.payload->>'run_id')""",
+             {"node": _ai_node()})
+    n = 0
+    for r in rows:
+        p = r["payload"] or {}
+        if ai_runs.get(p.get("run_id") or ""):
+            continue                      # прогон этого процесса: он идёт
+        route = p.get("route")
+        userdata.log_event(r["username"], "ai_run_end",
+                           {"status": "stopped", "why": "restart", "run_id": p.get("run_id"),
+                            "session_id": p.get("session_id"), "route": route,
+                            "mode": "deep" if route == "report" else None,
+                            "elapsed_s": None, "body_len": 0, "unattended": True})
+        if route in ai_runs.LONG_ROUTES and p.get("session_id"):
+            notices.notify([r["username"]], "ai_cut", link=f"chat:{p['session_id']}",
+                           ref={"what": "deck" if route == "deck" else "report",
+                                "name": p.get("question") or "", "why": "restart",
+                                "saved": False})
+        n += 1
+    return n
 
 
 # ── Clarify (модуль «asking») — уточняющая воронка ПЕРЕД research ─────────────

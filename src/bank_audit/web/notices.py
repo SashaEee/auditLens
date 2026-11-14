@@ -49,6 +49,8 @@ KIND_GROUP = {
     "case_added": "access", "case_role": "access", "case_removed": "access",
     "case_owner": "access", "case_left": "access", "case_deleted": "access",
     "case_restored": "access", "case_status": "access", "report_shared": "access",
+    # итог прогона ИИ-помощника, которого человек не дождался (web/ai_runs.py)
+    "ai_ready": "access", "ai_cut": "access",
     "ticket": "inbox",
     "watch_signal": "watch",
     "vsp_wave": "vsp",
@@ -62,7 +64,8 @@ _MERGE = {"case_items", "case_msg", "case_status", "case_analysis", "ticket", "r
 _COUNTED = {"case_items", "case_msg", "team_ai_minus", "team_slice"}          # склейка копит число
 _SAME_ACTOR = {"case_items"}                   # склеиваются только от одного автора
 # только в колокольчике, письмом не уходят: раздел в закрытой бете, содержание — не для почты
-NO_MAIL = {"vsp_wave"}
+# итог прогона помощника — тоже только здесь: это напоминание тому, кто вернулся в сервис
+NO_MAIL = {"vsp_wave", "ai_ready", "ai_cut"}
 KEEP_DAYS = 90
 LIST_LIMIT = 60
 
@@ -129,6 +132,22 @@ def title_of(kind: str, ref: dict, count: int = 1) -> str:
         return f"В деле «{case}» новый разбор ИИ"
     if kind == "report_shared":
         return f"С вами поделились отчётом «{_q(ref.get('report'))}»"
+    if kind in ("ai_ready", "ai_cut"):
+        # Отчёт дособрался (или не смог), пока человека не было на странице.
+        deck = ref.get("what") == "deck"
+        name = _q(ref.get("name"))
+        subj = "Презентация по отчёту" if deck else (f"Отчёт «{name}»" if name else "Отчёт")
+        if kind == "ai_ready":
+            return f"{subj} {'готова' if deck else 'готов'}"
+        why = ref.get("why")
+        if why == "restart":
+            return (f"{subj} {'оборвана' if deck else 'оборван'} обновлением сервиса — "
+                    f"{'запросите её' if deck else 'соберите его'} заново")
+        if why == "idle":
+            mins = int(ref.get("minutes") or 20)
+            return (f"{subj} {'остановлена' if deck else 'остановлен'}: за {'ней' if deck else 'ним'} "
+                    f"никто не следил дольше {mins} {_plural(mins, 'минуты', 'минут', 'минут')}")
+        return f"{subj}: собрать не удалось — попробуйте ещё раз"
     if kind == "ticket":
         no = ref.get("no")
         if ref.get("reply"):

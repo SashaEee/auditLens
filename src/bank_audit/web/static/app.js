@@ -1,4 +1,4 @@
-// Собрано из app.jsx (sha256 376750599e2460b76bac7fdb930d22893b976d6ca106e42fb3faf967631ee999): scripts/build_frontend.js. Правьте .jsx, не этот файл.
+// Собрано из app.jsx (sha256 c9bac4eacd1cb7e6734cf67d614d5db2592af80d49910308bb8825f6df8b3f96): scripts/build_frontend.js. Правьте .jsx, не этот файл.
 function _extends() { return _extends = Object.assign ? Object.assign.bind() : function (n) { for (var e = 1; e < arguments.length; e++) { var t = arguments[e]; for (var r in t) ({}).hasOwnProperty.call(t, r) && (n[r] = t[r]); } return n; }, _extends.apply(null, arguments); }
 /* global React, ReactDOM */
 const {
@@ -1961,6 +1961,7 @@ let _trkPush = null;
 let _openCases = null,
   _casesHubOpen = false;
 let _pendingReport = null; // отчёт, который открыть в ИИ-помощнике (из колокольчика)
+let _pendingSession = null; // разговор, который открыть там же (уведомление о прогоне без отчёта)
 // «В дело» отовсюду (этап 4): одна кнопка и одно меню на весь инструмент.
 // Активное дело — то, куда «В дело» кладёт одним нажатием (храним в профиле:
 // prefs.active_case). Пометки «в деле» — общий снимок /api/cases/refs.
@@ -13970,6 +13971,52 @@ function traceAdd(trace, e) {
   return tr.length >= 120 ? tr : [...tr, e];
 }
 
+// Связь с сервером прервалась, а прогон на нём идёт: говорим, что происходит и что делать.
+// what — «Отчёт», «Ответ», «Презентация».
+function runLinkText(m, what) {
+  if (!m || !m.reconn && !m.stopFail) return "";
+  const goes = what + (what === "Отчёт" ? " продолжает собираться" : " продолжает готовиться");
+  if (m.stopFail) return `Остановить не получилось: нет связи с сервером. ${goes} — попробуйте ещё раз, когда связь вернётся.`;
+  if (m.reconn === "long") return `Не получается подключиться к серверу. ${goes} и сохранится в истории — проверьте сеть или обновите страницу.`;
+  return `Связь с сервером прервалась. ${goes} — подключаюсь заново.`;
+}
+// Строка на стартовой о прогоне, к которому можно вернуться: что с ним и что можно сделать.
+function awayText(r) {
+  const q = String(r.title || r.question || "").trim(),
+    name = q.length > 90 ? q.slice(0, 90) + "…" : q;
+  const deck = r.route === "deck",
+    rep = r.route === "report";
+  const what = deck ? "Презентация по отчёту" : rep ? `Отчёт «${name}»` : `Ответ на вопрос «${name}»`;
+  const again = deck ? "" : rep ? "собрать заново" : "спросить заново";
+  const part = r.report_id ? "открыть, что успело собраться" : "";
+  if (r.state === "running") return {
+    text: `${what} продолжает ${rep ? "собираться" : "готовиться"}.`,
+    open: "открыть"
+  };
+  if (r.state === "done") return {
+    text: `${what} ${deck ? "готова" : "готов"}.`,
+    open: "открыть"
+  };
+  if (r.state === "failed") return {
+    text: `${what}: собрать не удалось.`,
+    redo: again
+  };
+  if (r.why === "restart") return {
+    text: `${what} ${deck ? "оборвана" : "оборван"} обновлением сервиса.`,
+    open: part,
+    redo: again
+  };
+  if (r.why === "idle") return {
+    text: `${what} ${deck ? "остановлена" : "остановлен"}: за ${deck ? "ней" : "ним"} никто не следил дольше ${Math.round((r.idle_max_s || 1200) / 60)} минут.`,
+    open: part,
+    redo: again
+  };
+  return {
+    text: `${what} ${deck ? "остановлена" : "остановлен"}.`,
+    open: r.report_id || r.session_id ? "открыть" : ""
+  };
+}
+
 // Строка хода работы: шар, что происходит, время; под ней — чем отвечает помощник,
 // где он уже посмотрел и как поменять решение.
 function RunLine({
@@ -13979,7 +14026,8 @@ function RunLine({
   elapsed,
   note,
   trail,
-  action
+  action,
+  link
 }) {
   return /*#__PURE__*/React.createElement("div", {
     className: "run-line",
@@ -14013,7 +14061,10 @@ function RunLine({
   }, ti) => /*#__PURE__*/React.createElement("span", {
     key: ti,
     className: "run-trail-i"
-  }, lbl, n > 1 ? /*#__PURE__*/React.createElement("i", null, " \xD7", n) : null))), action)));
+  }, lbl, n > 1 ? /*#__PURE__*/React.createElement("i", null, " \xD7", n) : null))), action), link && /*#__PURE__*/React.createElement("div", {
+    className: "run-line-link",
+    role: "status"
+  }, link)));
 }
 
 // Шаг подготовки: вопрос ещё разбирается, прогон не начат. Секунды показываем после
@@ -14762,7 +14813,7 @@ function RunSteps({
       className: "run-step-r"
     }, sum, sum && dur ? " · " : "", dur ? runDur(dur) : "", status === "cut" && /*#__PURE__*/React.createElement("span", {
       className: "run-step-cut"
-    }, sum ? " · " : "", m.lost ? "связь прервалась здесь" : "остановлено здесь")), canOpen && /*#__PURE__*/React.createElement("svg", {
+    }, sum ? " · " : "", m.lost ? "связь прервалась здесь" : m.stopWhy === "restart" ? "оборвано здесь" : "остановлено здесь")), canOpen && /*#__PURE__*/React.createElement("svg", {
       className: "run-chev" + (open ? " open" : ""),
       width: "12",
       height: "12",
@@ -14947,7 +14998,10 @@ function RunCard({
     m: m,
     eta: eta,
     labels: false
-  }), onToggle && /*#__PURE__*/React.createElement("button", {
+  }), (m.reconn || m.stopFail) && /*#__PURE__*/React.createElement("div", {
+    className: "run-turb run-link",
+    role: "status"
+  }, runLinkText(m, "Отчёт")), onToggle && /*#__PURE__*/React.createElement("button", {
     type: "button",
     className: "run-more",
     onClick: onToggle
@@ -14995,7 +15049,10 @@ function RunCard({
     m: m,
     eta: eta,
     labels: true
-  }), turb && /*#__PURE__*/React.createElement("div", {
+  }), (m.reconn || m.stopFail) && /*#__PURE__*/React.createElement("div", {
+    className: "run-turb run-link",
+    role: "status"
+  }, runLinkText(m, "Отчёт")), turb && /*#__PURE__*/React.createElement("div", {
     className: "run-turb",
     role: "status"
   }, "\u0421\u0435\u0433\u043E\u0434\u043D\u044F \u043C\u043E\u0434\u0435\u043B\u0438 \u043E\u0442\u0432\u0435\u0447\u0430\u044E\u0442 \u0441 \u043F\u0435\u0440\u0435\u0431\u043E\u044F\u043C\u0438: \u044D\u0442\u0430\u043F\u044B \u043C\u043E\u0433\u0443\u0442 \u0438\u0434\u0442\u0438 \u0434\u043E\u043B\u044C\u0448\u0435, \u043E\u0446\u0435\u043D\u043A\u0430 \u0432\u0440\u0435\u043C\u0435\u043D\u0438 \u2014 \u043D\u0435\u0442\u043E\u0447\u043D\u0430\u044F."), m.degraded && /*#__PURE__*/React.createElement("div", {
@@ -15054,7 +15111,15 @@ function runSummary(m, kind) {
   const where = at ? ` на шаге «${at.label}»` : "";
   const end = runEnded(m);
   if (end === "lost") return "Связь прервалась" + where + (took ? ` через ${took}` : "");
-  if (end === "stopped") return (kind === "report" ? "Отчёт остановлен" : kind === "deck" ? "Презентация остановлена" : "Ответ остановлен") + (m.stopped ? " вами" : "") + where + (took ? ` через ${took}` : "");
+  if (end === "stopped") {
+    const subj = kind === "report" ? "Отчёт" : kind === "deck" ? "Презентация" : "Ответ",
+      fem = kind === "deck";
+    const tail = where + (took ? ` через ${took}` : "");
+    // человек этого не выбирал: сервис обновлялся или за прогоном никто не следил
+    if (m.stopWhy === "restart") return `${subj} ${fem ? "оборвана" : "оборван"} обновлением сервиса` + tail;
+    if (m.stopWhy === "idle") return `${subj} ${fem ? "остановлена" : "остановлен"}: за ${fem ? "ней" : "ним"} никто не следил` + tail;
+    return `${subj} ${fem ? "остановлена" : "остановлен"}` + (m.stopped || m.stopWhy === "user" ? " вами" : "") + tail;
+  }
   if (end === "failed") return (kind === "report" ? "Отчёт не собран" : "Ответ не получен") + (took ? ` — сбой через ${took}` : "");
   if (kind === "report") return "Как получен отчёт";
   if (kind === "deck") return took ? `Презентация собрана за ${took}` : "Презентация собрана";
@@ -16630,13 +16695,15 @@ function AIPage() {
     clearTimeout(stopArmT.current);
     if (stopArm) {
       setStopArm(false);
-      abortRef.current?.abort();
+      stopRef.current("user");
       return;
     }
     setStopArm(true);
     stopArmT.current = setTimeout(() => setStopArm(false), 4000);
   };
   const switchRef = useRef(null); // {q,to} — человек меняет глубину ответа на ходу
+  const stopRef = useRef(() => {}); // явная остановка прогона (stopRun объявлен ниже)
+  const openSessionRef = useRef(() => {});
   const [runOpen, setRunOpen] = useState(false); // развернул ход работы, когда отчёт уже читается
   const [slotHint, setSlotHint] = useState("");
   const [showKbd, setShowKbd] = useState(false);
@@ -16673,18 +16740,10 @@ function AIPage() {
       }));
     } catch {}
   }, [loading, runTitle.kind, runTitle.left]);
-  // Перезагрузка посреди прогона обрывает его (ответ идёт одним соединением). Браузер
-  // переспросит, а если страницу всё же перезагрузили — на стартовой будет видно, что
-  // ответ прерван, и как к нему вернуться.
-  useEffect(() => {
-    if (!loading) return;
-    const warn = e => {
-      e.preventDefault();
-      e.returnValue = "";
-    };
-    window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
-  }, [loading]);
+  // Прогон идёт на сервере отдельно от соединения (web/ai_runs.py). Перезагрузка страницы, сон
+  // устройства, уход вкладки в фон его не обрывают: вернувшись, человек видит строку «отчёт
+  // продолжает собираться — открыть» или «отчёт готов — открыть». Вкладка помнит номер своего
+  // прогона (al-ai-run): если сервис о нём уже не знает, он скажет, чем прогон кончился.
   const runMark = v => {
     try {
       if (v) sessionStorage.setItem("al-ai-run", JSON.stringify({
@@ -16693,15 +16752,25 @@ function AIPage() {
       }));else sessionStorage.removeItem("al-ai-run");
     } catch {}
   };
-  const [cutRun, setCutRun] = useState(() => {
+  const [away, setAway] = useState([]); // прогоны, к которым можно вернуться
+  const awayRef = useRef(away);
+  awayRef.current = away;
+  const awayHid = useRef(new Set()); // строки, которые человек скрыл сам
+  const loadAway = useCallback(() => {
+    let mark = null;
     try {
-      const v = JSON.parse(sessionStorage.getItem("al-ai-run") || "null");
-      sessionStorage.removeItem("al-ai-run");
-      return v && v.q && Date.now() - (v.at || 0) < 3600e3 ? v : null;
-    } catch {
-      return null;
-    }
-  });
+      mark = (JSON.parse(sessionStorage.getItem("al-ai-run") || "null") || {}).id || null;
+    } catch {}
+    return apiFetch("/api/ai/runs" + (mark ? "?mark=" + encodeURIComponent(mark) : "")).then(d => {
+      const rows = [...(d && d.runs || [])];
+      // сервис перезапускался и прогона вкладки не помнит: говорим, чем он кончился
+      if (d && d.mark && !rows.some(r => r.run_id === d.mark.run_id) && (d.mark.state === "done" || d.mark.why === "restart")) rows.push(d.mark);
+      if (mark && !rows.some(r => r.run_id === mark && r.state === "running")) runMark(null);
+      const shown = rows.filter(r => !awayHid.current.has(r.run_id));
+      setAway(shown);
+      return shown;
+    }).catch(() => awayRef.current);
+  }, []);
   const turbOn = useTurbOn();
   const [histOpen, setHistOpen] = useState(false); // command palette истории
   const [recent, setRecent] = useState([]); // недавние диалоги для welcome (без повторов)
@@ -16717,6 +16786,7 @@ function AIPage() {
   }, [msgs]);
   // Недавние диалоги для welcome-экрана (обновляются при возврате к пустой ленте).
   useEffect(() => {
+    if (!msgs.some(m => m.role === "user") && !runRef.current) loadAway();
     if (!msgs.some(m => m.role === "user")) apiFetch("/api/chat/sessions").then(d => {
       const all = d.sessions || [];
       setSessAll(all);
@@ -16918,67 +16988,130 @@ function AIPage() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [showKbd]);
-  const streamChat = async (question, history, forceDeep, extra) => {
-    // Прогон длится минуты. Если вопрос задан неудачно, ждать его конца незачем —
-    // об этом прямо написали в обратной связи. Держим отменяемый запрос.
-    const ac = new AbortController();
-    abortRef.current = ac;
-    const runT = () => Math.max(0, Math.round((Date.now() - runStartRef.current) / 1000));
+
+  // ── Прогон и соединение ────────────────────────────────────────────────────
+  // Здесь мы только читаем события прогона. Связь оборвалась, устройство уснуло, вкладка ушла
+  // в фон — прогон на сервере идёт дальше, а мы подключаемся заново с того события, на котором
+  // остановились. Остановить прогон можно только явно (stopRun): обрыв связи — не остановка.
+  const runRef = useRef(null); // идущий прогон: {id,n,q,sid} — номер и сколько его событий получено
+  const lastByteRef = useRef(0); // когда от сервера последний раз что-то пришло (он шлёт пинг раз в 10 с)
+  const quitRef = useRef(null); // почему чтение прервано нами: "stop" | "stale"
+  const wakeRef = useRef(null); // прервать ожидание перед повторным подключением
+  const ackRef = useRef(null); // прогон, итог которого осталось подтвердить, когда вкладка на экране
+  // Сервер ждёт подтверждения, что итог показан человеку; без него через полминуты напишет в
+  // колокольчик. Подтверждаем, только когда вкладка на экране: в фоне итог никто не видит.
+  const tryAck = () => {
+    const id = ackRef.current;
+    if (!id || document.hidden) return;
+    ackRef.current = null;
+    fetch(`/api/ai/runs/${id}/ack`, {
+      method: "POST"
+    }).catch(() => {});
+  };
+  const postStop = (id, why) => {
+    const ctl = new AbortController(),
+      t = setTimeout(() => ctl.abort(), 12000);
+    return fetch(`/api/ai/runs/${id}/stop`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        why
+      }),
+      signal: ctl.signal
+    }).finally(() => clearTimeout(t));
+  };
+  const updLast = patch => setMsgs(m => {
+    if (!m.length || m[m.length - 1].role !== "ai") return m;
+    const u = [...m],
+      last = u[u.length - 1];
+    u[u.length - 1] = {
+      ...last,
+      ...patch(last)
+    };
+    return u;
+  });
+  // Явная остановка: сначала говорим серверу, потом закрываем чтение. Сервер не услышал —
+  // прогон идёт дальше, и об этом сказано прямо.
+  const stopRun = async why => {
+    const live = runRef.current;
+    why = why || "user";
+    if (!live) return false;
+    const cut = () => {
+      quitRef.current = "stop";
+      try {
+        abortRef.current && abortRef.current.abort();
+      } catch {}
+      if (wakeRef.current) wakeRef.current();
+    };
+    if (!live.id) {
+      // Номер прогона ещё не пришёл (или это ответ без прогона: отказ, демо). Закрываем чтение;
+      // если сервер успел запустить прогон — находим его и останавливаем.
+      cut();
+      if (!live.plain) [1500, 6000].forEach(ms => setTimeout(() => {
+        apiFetch("/api/ai/runs").then(d => {
+          const r = (d && d.runs || []).find(x => x.state === "running" && x.question === live.q && x.age_s < 90);
+          if (r) postStop(r.run_id, why).catch(() => {});
+        }).catch(() => {});
+      }, ms));
+      return true;
+    }
+    if (live.stopping) return false;
+    live.stopping = true;
+    updLast(() => ({
+      stopFail: false
+    }));
     try {
-      const res = await fetch("/api/ai/analyze", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json"
-        },
-        body: JSON.stringify({
-          question,
-          history,
-          force_deep: forceDeep,
-          session_id: sessionRef.current,
-          ...(extra || {})
-        }),
-        signal: ac.signal
-      });
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({
-          detail: res.statusText
-        }));
-        // Ошибка — отдельным блоком с «Повторить», а не строкой внутри ответа
-        setMsgs(m => {
-          const u = [...m];
-          u[u.length - 1] = {
-            ...u[u.length - 1],
-            err: `Сервер ответил ошибкой ${res.status}${errData.detail || res.statusText ? ": " + (errData.detail || res.statusText) : ""}.`
-          };
-          return u;
-        });
-        return;
+      const r = await postStop(live.id, why);
+      if (!r.ok && r.status !== 404) throw new Error("stop");
+    } catch (e) {
+      live.stopping = false;
+      switchRef.current = null;
+      updLast(() => ({
+        stopFail: true
+      }));
+      return false;
+    }
+    cut();
+    return true;
+  };
+  // Читает поток событий прогона и раскладывает их в последнее сообщение ленты. Возвращает:
+  // "done" — ответ готов; "end" — прогон кончился без него (остановлен, оборван, сбой);
+  // "eof" — поток закрылся раньше времени: дело в связи, прогон на сервере может идти дальше.
+  const pump = async (res, live, ac) => {
+    const runT = () => Math.max(0, Math.round((Date.now() - runStartRef.current) / 1000));
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "",
+      out = "eof";
+    lastByteRef.current = Date.now();
+    // соединение молчит дольше трёх пингов — оно мёртвое (устройство спало): переподключаемся
+    const stale = setInterval(() => {
+      if (Date.now() - lastByteRef.current > 35000) {
+        quitRef.current = quitRef.current || "stale";
+        try {
+          ac.abort();
+        } catch {}
       }
-      const reader = res.body.getReader();
-      const dec = new TextDecoder();
-      let buf = "";
-      const updateLast = patch => setMsgs(m => {
-        const u = [...m],
-          last = u[u.length - 1];
-        u[u.length - 1] = {
-          ...last,
-          ...patch(last)
-        };
-        return u;
-      });
-      // лента шагов: что и на какой секунде прогона произошло
-      const tr = (last, e) => ({
-        trace: traceAdd(last.trace, {
-          t: runT(),
-          ...e
-        })
-      });
+    }, 5000);
+    const updateLast = patch => setMsgs(m => {
+      const u = [...m],
+        last = u[u.length - 1];
+      u[u.length - 1] = {
+        ...last,
+        ...patch(last)
+      };
+      return u;
+    });
+    try {
       outer: while (true) {
         const {
           done,
           value
         } = await reader.read();
         if (done) break;
+        lastByteRef.current = Date.now();
         buf += dec.decode(value, {
           stream: true
         }).replace(/\r/g, "");
@@ -16989,13 +17122,48 @@ function AIPage() {
             if (!line.startsWith("data: ")) continue;
             try {
               const data = JSON.parse(line.slice(6));
+              // событие уже получено до обрыва связи — второй раз не применяем
+              if (typeof data._i === "number") {
+                if (data._i < live.n) continue;
+                live.n = data._i + 1;
+              }
+              // секунда прогона, на которой событие произошло: при показе с начала (страницу
+              // перезагрузили) шаги встают на свои места, а не на «сейчас»
+              const evT = typeof data._t === "number" ? Math.max(0, Math.round(data._t)) : runT();
+              const evAt = typeof data._t === "number" ? runStartRef.current + data._t * 1000 : Date.now();
+              // лента шагов: что и на какой секунде прогона произошло
+              const tr = (last, e) => ({
+                trace: traceAdd(last.trace, {
+                  t: evT,
+                  ...e
+                })
+              });
+              if (data.type === "run") {
+                live.id = data.run_id;
+                if (data.session_id) live.sid = data.session_id;
+                const t0 = Date.now() - (data.age_s || 0) * 1000;
+                if (Math.abs(t0 - runStartRef.current) > 3000) runStartRef.current = t0;
+                runMark({
+                  id: live.id,
+                  q: live.q,
+                  sid: live.sid
+                });
+              } else if (data.type === "run_end") {
+                live.end = data;
+                out = "end";
+                break outer;
+              } else if (!live.id && !live.plain) {
+                live.plain = true; // ответ без прогона (отказ, демо): обрыв связи — конец
+              }
               if (data.type === "session") {
                 if (data.session_id) {
                   sessionRef.current = data.session_id;
                   setSessionId(data.session_id);
-                  runMark({
-                    q: question,
-                    sid: data.session_id
+                  live.sid = data.session_id;
+                  if (live.id) runMark({
+                    id: live.id,
+                    q: live.q,
+                    sid: live.sid
                   });
                 }
               } else if (data.type === "text" && data.chunk) {
@@ -17096,7 +17264,7 @@ function AIPage() {
                 // phaseAt — когда начался этап: по нему считается «осталось примерно…»
                 updateLast(last => ({
                   phase: data.value,
-                  phaseAt: Date.now(),
+                  phaseAt: evAt,
                   ...tr(last, {
                     k: "phase",
                     label: data.value
@@ -17322,55 +17490,272 @@ function AIPage() {
                 }));
               } else if (data.type === "done") {
                 updateLast(last => ({
-                  elapsedS: data.elapsed_s || runT(),
+                  elapsedS: data.elapsed_s || evT,
                   ...tr(last, {
                     k: "done",
                     label: "Готово"
                   })
                 }));
+                out = "done";
                 break outer;
               }
             } catch {}
           }
         }
       }
-      setMsgs(m => {
-        const u = [...m],
-          last = u[u.length - 1];
-        if (last.role === "ai" && !last.text && !last.err) u[u.length - 1] = {
-          ...last,
-          err: "Помощник не дал ответа. Повторите вопрос или задайте его иначе."
-        };
-        return u;
-      });
-    } catch (e) {
-      if (e.name === "AbortError" && switchRef.current) {
-        // Человек поменял глубину ответа («Нужен отчёт» / «Хватит короткого»):
-        // недописанный ответ убираем — под тем же вопросом начнётся новый.
-        setMsgs(m => m.length && m[m.length - 1].role === "ai" ? m.slice(0, -1) : m);
-      } else if (e.name === "AbortError") {
-        // Человек остановил сам — это не ошибка. Оставляем то, что успело
-        // прийти, и честно помечаем, что продолжения не будет.
+    } finally {
+      clearInterval(stale);
+      try {
+        reader.cancel().catch(() => {});
+      } catch {}
+    }
+    return out;
+  };
+  // Связь оборвалась раньше, чем пришёл номер прогона: спрашиваем сервер, не идёт ли он.
+  const adopt = async live => {
+    if (live.plain) return false;
+    for (let i = 0; i < 3; i++) {
+      try {
+        const d = await apiFetch("/api/ai/runs");
+        const r = (d && d.runs || []).find(x => x.state === "running" && x.question === live.q && x.age_s < 180 && (!live.sid || !x.session_id || x.session_id === live.sid));
+        if (!r) return false;
+        live.id = r.run_id;
+        live.sid = r.session_id || live.sid;
+        runMark({
+          id: live.id,
+          q: live.q,
+          sid: live.sid
+        });
+        return true;
+      } catch (e) {
+        await new Promise(r => setTimeout(r, 1500));
+      }
+    }
+    return false;
+  };
+  // Пауза перед повторным подключением: растёт до 15 с, в фоне — полминуты; обрывается раньше,
+  // если сеть вернулась, вкладку снова открыли или прогон остановили.
+  const linkWait = tries => new Promise(res => {
+    const ms = document.hidden ? 30000 : Math.min(15000, 1000 * Math.pow(2, Math.min(tries, 5) - 1));
+    const done = () => {
+      clearTimeout(t);
+      window.removeEventListener("online", done);
+      document.removeEventListener("visibilitychange", vis);
+      wakeRef.current = null;
+      res();
+    };
+    const vis = () => {
+      if (!document.hidden) done();
+    };
+    const t = setTimeout(done, ms);
+    window.addEventListener("online", done);
+    document.addEventListener("visibilitychange", vis);
+    wakeRef.current = done;
+  });
+  // Сервер ответил не потоком событий. На первом запросе это отказ, и он показан человеку;
+  // при повторном подключении — прогона в памяти сервера уже нет либо сервер перезапускается.
+  const refused = async (res, live, isFirst) => {
+    let data = null;
+    try {
+      data = await res.json();
+    } catch {}
+    if (isFirst) {
+      if (res.status === 409 && data && data.busy) updLast(() => ({
+        busy: data.busy
+      }));else if (res.ok) updLast(() => ({
+        err: "Сервер не принял вопрос: похоже, вход в систему истёк. Обновите страницу и задайте вопрос ещё раз."
+      }));else updLast(() => ({
+        err: `Сервер ответил ошибкой ${res.status}${data && data.detail || res.statusText ? ": " + (data && data.detail || res.statusText) : ""}.`
+      }));
+      return "fatal";
+    }
+    if (res.status === 410 || res.status === 404) {
+      live.fate = data && data.run || null;
+      return "gone";
+    }
+    return "retry";
+  };
+  // Чем кончился прогон, если ответа нет: остановлен, оборван обновлением сервиса, никто не
+  // следил, сбой. Всё, что успело прийти, остаётся в ленте.
+  const settle = (end, kind) => {
+    const runT = Math.max(0, Math.round((Date.now() - runStartRef.current) / 1000));
+    const why = end && end.why || "",
+      rid = end && end.report_id;
+    updLast(last => {
+      const what = kind || (last.mode === "deep" ? "Отчёт" : last.route === "deck" || last.engine === "deck" ? "Презентация" : "Ответ");
+      const fem = what === "Презентация",
+        has = !!(last.text || "").trim();
+      const base = {
+        reconn: false,
+        stoppedPhase: last.phase,
+        phase: "done",
+        elapsedS: runT,
+        ...(rid ? {
+          report_id: rid
+        } : {})
+      };
+      if (end && end.state === "failed") return {
+        ...base,
+        status: "failed",
+        err: last.err || (has ? "" : "Помощник не дал ответа. Повторите вопрос или задайте его иначе.")
+      };
+      if (why === "restart") return {
+        ...base,
+        status: "stopped",
+        stopWhy: "restart",
+        trace: traceAdd(last.trace, {
+          t: runT,
+          k: "stop",
+          label: "Оборвано обновлением сервиса"
+        }),
+        err: `${what} ${fem ? "оборвана" : "оборван"} обновлением сервиса${has ? " — выше то, что успело прийти" : ""}. ${fem ? "Запросите её" : "Соберите его"} заново.`
+      };
+      if (why === "idle") return {
+        ...base,
+        status: "stopped",
+        stopWhy: "idle",
+        trace: traceAdd(last.trace, {
+          t: runT,
+          k: "stop",
+          label: "Остановлено: никто не следил"
+        })
+      };
+      return {
+        ...base,
+        stopped: true,
+        trace: traceAdd(last.trace, {
+          t: runT,
+          k: "stop",
+          label: "Остановлено вами"
+        })
+      };
+    });
+  };
+  // Держит связь с прогоном до его конца. first — первый запрос (новый вопрос или подключение
+  // к идущему прогону); дальше — повторные подключения с номера последнего полученного события.
+  const follow = async first => {
+    const live = runRef.current;
+    const runT = () => Math.max(0, Math.round((Date.now() - runStartRef.current) / 1000));
+    let open = first,
+      tries = 0,
+      outcome = "lost";
+    try {
+      for (;;) {
+        const ac = new AbortController();
+        abortRef.current = ac;
+        quitRef.current = null;
+        let got = "lost";
+        try {
+          const res = await open(ac.signal);
+          if (res.ok && /event-stream/i.test(res.headers.get("content-type") || "")) {
+            if (tries) {
+              tries = 0;
+              updLast(() => ({
+                reconn: false,
+                stopFail: false
+              }));
+            }
+            got = await pump(res, live, ac);
+          } else got = await refused(res, live, open === first && !live.id);
+        } catch (e) {
+          got = "lost";
+        }
+        if (quitRef.current === "stop") {
+          outcome = "stopped";
+          break;
+        }
+        if (got !== "lost" && got !== "eof" && got !== "retry") {
+          outcome = got;
+          break;
+        }
+        // связь оборвалась, а прогон на сервере идёт — подключаемся заново
+        if (!live.id && !(await adopt(live))) {
+          outcome = "lost";
+          break;
+        }
+        if (quitRef.current === "stop") {
+          outcome = "stopped";
+          break;
+        }
+        tries++;
+        updLast(() => ({
+          reconn: tries > 5 ? "long" : true
+        }));
+        await linkWait(tries);
+        if (quitRef.current === "stop") {
+          outcome = "stopped";
+          break;
+        }
+        open = signal => fetch(`/api/ai/runs/${live.id}/stream?after=${live.n}`, {
+          signal
+        });
+      }
+      // Итог «остановлен» пришёл по потоку раньше, чем ответ на наш же запрос остановки:
+      // это та же остановка, а не чужая (иначе при смене глубины остался бы лишний ответ).
+      if (outcome === "end" && live.stopping) outcome = "stopped";
+      if (outcome === "done") {
         setMsgs(m => {
-          const u = [...m];
-          const last = u[u.length - 1] || {};
-          u[u.length - 1] = {
-            ...last,
-            stopped: true,
-            stoppedPhase: last.phase,
-            phase: "done",
-            elapsedS: runT(),
-            trace: traceAdd(last.trace, {
-              t: runT(),
-              k: "stop",
-              label: "Остановлено вами"
-            })
-          };
+          const u = [...m],
+            last = u[u.length - 1];
+          if (last && last.role === "ai") {
+            u[u.length - 1] = {
+              ...last,
+              reconn: false,
+              ...(!last.text && !last.err ? {
+                err: "Помощник не дал ответа. Повторите вопрос или задайте его иначе."
+              } : {})
+            };
+          }
           return u;
         });
-      } else {
-        // Обрыв связи — не то же, что сбой помощника: показываем, на каком шаге оборвалось,
-        // и оставляем всё, что успело прийти.
+        if (live.id) {
+          ackRef.current = live.id;
+          tryAck();
+        }
+      } else if (outcome === "end") {
+        settle(live.end);
+        if (live.id) {
+          ackRef.current = live.id;
+          tryAck();
+        }
+      } else if (outcome === "gone") {
+        // сервер прогона не помнит: он окончился раньше (итог в истории) либо оборван перезапуском
+        const f = live.fate;
+        if (f && f.state === "done" && (f.session_id || live.sid)) live.goto = f.session_id || live.sid;else settle(f && f.state ? f : {
+          state: "stopped",
+          why: "restart"
+        });
+      } else if (outcome === "stopped") {
+        if (switchRef.current) {
+          // Человек поменял глубину ответа («Нужен отчёт» / «Хватит короткого»):
+          // недописанный ответ убираем — под тем же вопросом начнётся новый.
+          setMsgs(m => m.length && m[m.length - 1].role === "ai" ? m.slice(0, -1) : m);
+        } else {
+          // Человек остановил сам — это не ошибка. Оставляем то, что успело
+          // прийти, и честно помечаем, что продолжения не будет.
+          setMsgs(m => {
+            const u = [...m];
+            const last = u[u.length - 1] || {};
+            u[u.length - 1] = {
+              ...last,
+              reconn: false,
+              stopFail: false,
+              stopped: true,
+              stoppedPhase: last.phase,
+              phase: "done",
+              elapsedS: runT(),
+              trace: traceAdd(last.trace, {
+                t: runT(),
+                k: "stop",
+                label: "Остановлено вами"
+              })
+            };
+            return u;
+          });
+        }
+      } else if (outcome === "lost") {
+        // Ответ без прогона на сервере (отказ, демо): обрыв связи — конец. Показываем, на
+        // каком шаге оборвалось, и оставляем всё, что успело прийти.
         setMsgs(m => {
           const u = [...m];
           const last = u[u.length - 1] || {};
@@ -17390,9 +17775,12 @@ function AIPage() {
           return u;
         });
       }
+      // "fatal": сервер отказал на первом запросе — причина уже в ленте
     } finally {
       abortRef.current = null;
-      runMark(null); // прогон кончился сам — отметка «прервано» не нужна
+      runRef.current = null;
+      wakeRef.current = null;
+      runMark(null); // прогон кончился — возвращаться не к чему
       const sw = switchRef.current;
       switchRef.current = null;
       if (sw) {
@@ -17403,8 +17791,58 @@ function AIPage() {
           resend: true
         }), 60);
       } else setLoading(false);
+      if (live.goto) setTimeout(() => openSessionRef.current(live.goto, true), 80);
     }
   };
+  stopRef.current = stopRun;
+  const streamChat = (question, history, forceDeep, extra) => {
+    runRef.current = {
+      id: null,
+      n: 0,
+      q: question,
+      sid: sessionRef.current
+    };
+    // detach — сервер не останавливает прогон при обрыве этого соединения: мы подключимся заново
+    return follow(signal => fetch("/api/ai/analyze", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        question,
+        history,
+        force_deep: forceDeep,
+        session_id: sessionRef.current,
+        detach: true,
+        ...(extra || {})
+      }),
+      signal
+    }));
+  };
+  // Вкладка вернулась на экран или сеть появилась: подтверждаем увиденный итог; соединение
+  // могло умереть, пока устройство спало, — тогда переподключаемся, не дожидаясь сторожа.
+  useEffect(() => {
+    const back = () => {
+      if (document.hidden) return;
+      tryAck();
+      setTimeout(() => {
+        const live = runRef.current;
+        if (live && live.id && abortRef.current && Date.now() - lastByteRef.current > 15000) {
+          quitRef.current = quitRef.current || "stale";
+          try {
+            abortRef.current.abort();
+          } catch {}
+        }
+        if (!live) loadAway();
+      }, 1500);
+    };
+    document.addEventListener("visibilitychange", back);
+    window.addEventListener("online", back);
+    return () => {
+      document.removeEventListener("visibilitychange", back);
+      window.removeEventListener("online", back);
+    };
+  }, []); // eslint-disable-line
 
   // История разговора для сервера. kind — чем был ответ: отчётом или справкой
   // (по нему помощник понимает, продолжение это отчёта или новый вопрос).
@@ -17422,10 +17860,6 @@ function AIPage() {
     runStartRef.current = Date.now();
     setElapsed(0); // старт таймера прогона
     setRunOpen(false);
-    runMark({
-      q: t,
-      sid: sessionRef.current
-    });
     // Маршрут уже известен — сразу показываем нужный вид: консоль отчёта или
     // короткий ответ, а не безликое «думаю» до первого события сервера.
     const r = extra && extra.route;
@@ -17589,14 +18023,12 @@ function AIPage() {
         to
       }
     });
-    if (loading && abortRef.current) {
+    if (loading && runRef.current) {
       switchRef.current = {
         q: srcQ,
         to
       };
-      try {
-        abortRef.current.abort();
-      } catch {}
+      stopRun("switch");
       return;
     }
     if (loading) return;
@@ -17639,10 +18071,7 @@ function AIPage() {
         action: "redo_fresh"
       }
     });
-    try {
-      abortRef.current?.abort();
-    } catch {}
-    setTimeout(() => {
+    const go = () => {
       setMsgs(m => [...m, {
         role: "user",
         text: q
@@ -17652,7 +18081,11 @@ function AIPage() {
         route: "report",
         route_by: "user"
       });
-    }, 400);
+    };
+    // идущий отчёт останавливаем явно; не остановился (нет связи) — новый не запускаем
+    if (runRef.current) stopRun("redo").then(ok => {
+      if (ok) setTimeout(go, 400);
+    });else go();
   };
   const runDeepFromQuick = srcQ => {
     if (loading || !srcQ) return;
@@ -17728,6 +18161,9 @@ function AIPage() {
     if (run.facts) out.factStats = run.facts;
     if (run.outline) out.outline = run.outline;
     if (run.stopped_phase) out.stoppedPhase = run.stopped_phase;
+    // почему прогон не дошёл до конца: обновление сервиса, никто не следил, остановлен человеком
+    const why = meta.stop_reason || p.stop_reason;
+    if (why) out.stopWhy = why;
     return out;
   };
   // Загрузка сессии из истории → в ленту (продолжение возможно, sessionId сохранён).
@@ -17743,54 +18179,130 @@ function AIPage() {
       el.scrollTop += h.getBoundingClientRect().top - el.getBoundingClientRect().top - 16;
     } else el.scrollTop = el.scrollHeight;
   }, 90);
-  const openSession = async sid => {
-    if (loading) return;
+  const loadTalk = async sid => {
+    const d = await apiFetch(`/api/chat/sessions/${sid}`);
+    const mapped = (d.messages || []).map(m => {
+      if (m.role === "user") return {
+        role: "user",
+        text: m.content
+      };
+      const meta = m.meta || {};
+      return {
+        role: "ai",
+        text: m.content,
+        sources: meta.sources || [],
+        report_id: meta.report_id || undefined,
+        mode: meta.mode || undefined,
+        phase: meta.mode === "deep" ? "done" : undefined,
+        files: meta.files || undefined,
+        status: meta.status || undefined,
+        ...savedRun(meta, null)
+      };
+    });
+    // История хранит только текст и источники; визуализации, графики и
+    // артефакты проверки живут в отчёте — дотягиваем их по report_id, иначе
+    // маркеры [[VIZ:n]] в тексте рендерятся в пустоту.
+    await Promise.all(mapped.map(async m => {
+      if (m.role !== "ai" || !m.report_id) return;
+      try {
+        const r = await apiFetch(`/api/reports/${m.report_id}`);
+        const p = r.payload || {};
+        Object.assign(m, savedRun(null, p), {
+          charts: p.charts || [],
+          viz: p.viz || [],
+          verification: p.verification || null,
+          gaps: p.gaps || null,
+          ranking: p.ranking || null,
+          insights: p.insights || null,
+          gapsList: ((p.gaps || {}).missing || []).map(g => g.attribute || g),
+          status: p.status || undefined,
+          title: r.title || undefined,
+          created_at: r.created_at || undefined,
+          elapsedS: p.elapsed_s || undefined,
+          report_owner: r.owner,
+          owner_name: r.owner_name
+        });
+      } catch {}
+    }));
+    return mapped;
+  };
+  // Подключиться к прогону, который идёт на сервере (страницу перезагрузили, открыли в
+  // другой вкладке): разговор — из истории, ход работы — с начала прогона по его событиям,
+  // дальше — вживую.
+  const attachBusy = useRef(false);
+  const attachRun = async r => {
+    if (runRef.current || attachBusy.current || !r || !r.run_id) return;
+    attachBusy.current = true;
     setHistOpen(false);
+    let prior = [];
+    if (r.session_id) {
+      try {
+        prior = await loadTalk(r.session_id);
+      } catch {}
+    }
+    attachBusy.current = false;
+    if (runRef.current) return;
+    setLoading(true);
+    const tail = prior[prior.length - 1];
+    if (!tail || tail.role !== "user" || tail.text !== r.question) prior = [...prior, {
+      role: "user",
+      text: r.question
+    }];
+    setAway(a => a.filter(x => x.run_id !== r.run_id));
+    sessionRef.current = r.session_id || null;
+    setSessionId(r.session_id || null);
+    setActiveCite(null);
+    setHoverCite(null);
+    setRunOpen(false);
+    runStartRef.current = Date.now() - (r.age_s || 0) * 1000;
+    setElapsed(Math.floor(r.age_s || 0));
+    setMsgs([...prior, {
+      role: "ai",
+      text: "",
+      tools: [],
+      ...(r.route ? {
+        route: r.route
+      } : {}),
+      ...(r.route === "report" ? {
+        mode: "deep"
+      } : {})
+    }]);
+    runRef.current = {
+      id: r.run_id,
+      n: 0,
+      q: r.question,
+      sid: r.session_id || null
+    };
+    runMark({
+      id: r.run_id,
+      q: r.question,
+      sid: r.session_id || null
+    });
+    follow(signal => fetch(`/api/ai/runs/${r.run_id}/stream?after=0`, {
+      signal
+    }));
+  };
+  // force — открыть, даже если в этом кадре ещё числится идущий прогон (он только что кончился)
+  const openSession = async (sid, force) => {
+    if (loading && !force) return;
+    setHistOpen(false);
+    // по этому разговору сейчас идёт прогон — показываем его ход, а не «ответа нет»
+    const runs = await loadAway();
+    const live = (runs || []).find(x => x.session_id === sid && x.state === "running");
+    if (live) {
+      attachRun(live);
+      return;
+    }
     try {
-      const d = await apiFetch(`/api/chat/sessions/${sid}`);
-      const mapped = (d.messages || []).map(m => {
-        if (m.role === "user") return {
-          role: "user",
-          text: m.content
-        };
-        const meta = m.meta || {};
-        return {
-          role: "ai",
-          text: m.content,
-          sources: meta.sources || [],
-          report_id: meta.report_id || undefined,
-          mode: meta.mode || undefined,
-          phase: meta.mode === "deep" ? "done" : undefined,
-          files: meta.files || undefined,
-          status: meta.status || undefined,
-          ...savedRun(meta, null)
-        };
+      const mapped = await loadTalk(sid);
+      // Разговор кончается вопросом без ответа: прогон прервался раньше, чем появился текст
+      // (остановили, оборвалась связь, перезапускался сервис). Говорим об этом и даём повторить.
+      if (mapped.length && mapped[mapped.length - 1].role === "user") mapped.push({
+        role: "ai",
+        text: "",
+        tools: [],
+        err: "На этот вопрос ответа нет: прогон прервался раньше, чем появился текст."
       });
-      // История хранит только текст и источники; визуализации, графики и
-      // артефакты проверки живут в отчёте — дотягиваем их по report_id, иначе
-      // маркеры [[VIZ:n]] в тексте рендерятся в пустоту.
-      await Promise.all(mapped.map(async m => {
-        if (m.role !== "ai" || !m.report_id) return;
-        try {
-          const r = await apiFetch(`/api/reports/${m.report_id}`);
-          const p = r.payload || {};
-          Object.assign(m, savedRun(null, p), {
-            charts: p.charts || [],
-            viz: p.viz || [],
-            verification: p.verification || null,
-            gaps: p.gaps || null,
-            ranking: p.ranking || null,
-            insights: p.insights || null,
-            gapsList: ((p.gaps || {}).missing || []).map(g => g.attribute || g),
-            status: p.status || undefined,
-            title: r.title || undefined,
-            created_at: r.created_at || undefined,
-            elapsedS: p.elapsed_s || undefined,
-            report_owner: r.owner,
-            owner_name: r.owner_name
-          });
-        } catch {}
-      }));
       setMsgs(mapped);
       setSessionId(sid);
       setActiveCite(null);
@@ -17798,6 +18310,36 @@ function AIPage() {
       landOnAnswer();
     } catch {}
   };
+  openSessionRef.current = openSession;
+  // Строка на стартовой о прогоне, к которому можно вернуться: открыть, собрать заново, скрыть.
+  const awayOpen = r => {
+    if (r.state === "running") {
+      attachRun(r);
+      return;
+    }
+    awayDrop(r);
+    if (r.report_id && r.route !== "deck") openReport(r.report_id);else if (r.session_id) openSession(r.session_id);
+  };
+  const awayDrop = r => {
+    awayHid.current.add(r.run_id);
+    setAway(a => a.filter(x => x.run_id !== r.run_id));
+    if (r.state !== "running") fetch(`/api/ai/runs/${r.run_id}/ack`, {
+      method: "POST"
+    }).catch(() => {});
+  };
+  const awayRedo = r => {
+    awayDrop(r);
+    send(r.question);
+  };
+  // пока на стартовой висит «продолжает собираться» — раз в 20 секунд смотрим, не готов ли
+  const awayLive = away.some(r => r.state === "running");
+  useEffect(() => {
+    if (!awayLive) return;
+    const t = setInterval(() => {
+      if (!document.hidden && !runRef.current) loadAway();
+    }, 20000);
+    return () => clearInterval(t);
+  }, [awayLive]); // eslint-disable-line
   // Открыть сохранённый отчёт (свой или расшаренный) в ленте.
   const openReport = async rid => {
     if (loading) return;
@@ -17847,6 +18389,8 @@ function AIPage() {
     const take = () => {
       let id = _pendingReport;
       _pendingReport = null;
+      const sid = _pendingSession;
+      _pendingSession = null;
       if (!id) {
         const h = parseHash();
         if (h.p === "ai" && h.prm.report) {
@@ -17856,7 +18400,7 @@ function AIPage() {
           } catch {}
         }
       }
-      if (id) openReportRef.current(id);
+      if (id) openReportRef.current(id);else if (sid) openSessionRef.current(sid);
     };
     take();
     window.addEventListener("al-open-report", take);
@@ -17947,40 +18491,39 @@ function AIPage() {
   }, "\u043E\u0442\u043A\u0440\u044B\u0442\u044C ", dupHit.report_id ? "отчёт" : "ответ")), slotHint && /*#__PURE__*/React.createElement("div", {
     className: "aw-dup aw-slot",
     role: "alert"
-  }, slotHint), isEmpty && cutRun && /*#__PURE__*/React.createElement("div", {
-    className: "aw-dup run-cut",
-    role: "status"
-  }, /*#__PURE__*/React.createElement("span", null, "\u041E\u0442\u0432\u0435\u0442 \u043D\u0430 \u0432\u043E\u043F\u0440\u043E\u0441 \xAB", cutRun.q.length > 90 ? cutRun.q.slice(0, 90) + "…" : cutRun.q, "\xBB \u043F\u0440\u0435\u0440\u0432\u0430\u043B\u0441\u044F: \u0441\u0442\u0440\u0430\u043D\u0438\u0446\u0430 \u0431\u044B\u043B\u0430 \u043F\u0435\u0440\u0435\u0437\u0430\u0433\u0440\u0443\u0436\u0435\u043D\u0430."), cutRun.sid && /*#__PURE__*/React.createElement("button", {
-    type: "button",
-    onClick: () => {
-      const sid = cutRun.sid;
-      setCutRun(null);
-      openSession(sid);
-    }
-  }, "\u043E\u0442\u043A\u0440\u044B\u0442\u044C, \u0447\u0442\u043E \u0443\u0441\u043F\u0435\u043B\u043E \u043F\u0440\u0438\u0439\u0442\u0438"), /*#__PURE__*/React.createElement("button", {
-    type: "button",
-    onClick: () => {
-      const t = cutRun.q;
-      setCutRun(null);
-      send(t);
-    }
-  }, "\u0441\u043F\u0440\u043E\u0441\u0438\u0442\u044C \u0437\u0430\u043D\u043E\u0432\u043E"), /*#__PURE__*/React.createElement("button", {
-    type: "button",
-    className: "run-cut-x",
-    onClick: () => setCutRun(null),
-    "aria-label": "\u0421\u043A\u0440\u044B\u0442\u044C"
-  }, /*#__PURE__*/React.createElement("svg", {
-    width: "12",
-    height: "12",
-    viewBox: "0 0 24 24",
-    fill: "none",
-    stroke: "currentColor",
-    strokeWidth: "2",
-    strokeLinecap: "round",
-    "aria-hidden": "true"
-  }, /*#__PURE__*/React.createElement("path", {
-    d: "M6 6l12 12M18 6L6 18"
-  })))), /*#__PURE__*/React.createElement("div", {
+  }, slotHint), isEmpty && away.slice(0, 3).map(r => {
+    const t = awayText(r);
+    return /*#__PURE__*/React.createElement("div", {
+      key: r.run_id,
+      className: "aw-dup run-cut" + (r.state === "running" ? " is-live" : ""),
+      role: "status"
+    }, r.state === "running" && /*#__PURE__*/React.createElement(Orb, {
+      state: "working",
+      size: 16
+    }), /*#__PURE__*/React.createElement("span", null, t.text), t.open && /*#__PURE__*/React.createElement("button", {
+      type: "button",
+      onClick: () => awayOpen(r)
+    }, t.open), t.redo && /*#__PURE__*/React.createElement("button", {
+      type: "button",
+      onClick: () => awayRedo(r)
+    }, t.redo), /*#__PURE__*/React.createElement("button", {
+      type: "button",
+      className: "run-cut-x",
+      onClick: () => awayDrop(r),
+      "aria-label": "\u0421\u043A\u0440\u044B\u0442\u044C"
+    }, /*#__PURE__*/React.createElement("svg", {
+      width: "12",
+      height: "12",
+      viewBox: "0 0 24 24",
+      fill: "none",
+      stroke: "currentColor",
+      strokeWidth: "2",
+      strokeLinecap: "round",
+      "aria-hidden": "true"
+    }, /*#__PURE__*/React.createElement("path", {
+      d: "M6 6l12 12M18 6L6 18"
+    }))));
+  }), /*#__PURE__*/React.createElement("div", {
     className: "chat-input-wrap"
   }, /*#__PURE__*/React.createElement("textarea", {
     ref: inputRef,
@@ -18006,7 +18549,7 @@ function AIPage() {
     className: "composer-hint"
   }, "Enter \u2014 \u043E\u0442\u043F\u0440\u0430\u0432\u0438\u0442\u044C \xB7 Shift + Enter \u2014 \u043D\u043E\u0432\u0430\u044F \u0441\u0442\u0440\u043E\u043A\u0430"), loading ? /*#__PURE__*/React.createElement("button", {
     className: "composer-send composer-stop",
-    onClick: () => abortRef.current?.abort(),
+    onClick: () => stopRun("user"),
     "aria-label": "\u041E\u0441\u0442\u0430\u043D\u043E\u0432\u0438\u0442\u044C \u043E\u0442\u0432\u0435\u0442"
   }, /*#__PURE__*/React.createElement("span", {
     className: "composer-send-t"
@@ -18145,6 +18688,25 @@ function AIPage() {
       // Прогон кончился, не дав текста (остановлен, оборвалась связь, сбой): шапку «Отчёт»
       // с пустым документом не рисуем — показываем, на каком шаге он кончился, что успело
       // собраться и что делать дальше.
+      if (!consoleMode && m.busy) return /*#__PURE__*/React.createElement("div", {
+        key: i,
+        className: "chat-msg ai quick-msg"
+      }, /*#__PURE__*/React.createElement("div", {
+        className: "who"
+      }, "\u0418\u0418-\u043F\u043E\u043C\u043E\u0449\u043D\u0438\u043A"), /*#__PURE__*/React.createElement("div", {
+        className: "run-next run-busy",
+        role: "status"
+      }, /*#__PURE__*/React.createElement("span", null, "\u0421\u0435\u0439\u0447\u0430\u0441 \u0441\u043E\u0431\u0438\u0440\u0430\u0435\u0442\u0441\u044F \u0434\u0440\u0443\u0433\u043E\u0439 \u0432\u0430\u0448 \u043E\u0442\u0447\u0451\u0442 \u2014 \xAB", String(m.busy.question || "").length > 90 ? String(m.busy.question).slice(0, 90) + "…" : m.busy.question, "\xBB. \u0414\u0432\u0430 \u043E\u0442\u0447\u0451\u0442\u0430 \u043E\u0434\u043D\u043E\u0432\u0440\u0435\u043C\u0435\u043D\u043D\u043E \u043D\u0435 \u0441\u043E\u0431\u0438\u0440\u0430\u044E\u0442\u0441\u044F: \u0434\u043E\u0436\u0434\u0438\u0442\u0435\u0441\u044C \u0435\u0433\u043E \u0438\u043B\u0438 \u043E\u0441\u0442\u0430\u043D\u043E\u0432\u0438\u0442\u0435."), /*#__PURE__*/React.createElement("button", {
+        type: "button",
+        className: "btn-export",
+        disabled: loading,
+        onClick: () => attachRun(m.busy)
+      }, "\u041E\u0442\u043A\u0440\u044B\u0442\u044C \u0442\u043E\u0442 \u043E\u0442\u0447\u0451\u0442"), canRetry && /*#__PURE__*/React.createElement("button", {
+        type: "button",
+        className: "btn-export",
+        disabled: loading,
+        onClick: () => postStop(m.busy.run_id, "user").then(() => retryLast(userQ, "report")).catch(() => {})
+      }, "\u041E\u0441\u0442\u0430\u043D\u043E\u0432\u0438\u0442\u044C \u0435\u0433\u043E \u0438 \u0441\u043E\u0431\u0440\u0430\u0442\u044C \u044D\u0442\u043E\u0442")));
       if (!consoleMode && (failNote || !(m.text || "").trim()) && (failNote || m.err || m.stopped || m.lost || m.status === "stopped")) return /*#__PURE__*/React.createElement("div", {
         key: i,
         className: "chat-msg ai quick-msg"
@@ -18212,7 +18774,7 @@ function AIPage() {
         className: "rp-head"
       }, /*#__PURE__*/React.createElement("div", {
         className: "rp-eyebrow"
-      }, /*#__PURE__*/React.createElement("span", null, streaming ? "Отчёт пишется" : m.stopped || m.status === "stopped" ? "Отчёт остановлен" : "Отчёт"), !streaming && (m.created_at || m.phase === "done") && /*#__PURE__*/React.createElement("span", null, srcDay(m.created_at || localDay())), !streaming && rpTook(m) && !(m.stopped || m.lost || m.status === "stopped") && /*#__PURE__*/React.createElement("span", null, "\u0441\u043E\u0431\u0440\u0430\u043D \u0437\u0430 ", rpTook(m)), m.report_owner && me && m.report_owner !== me.username && /*#__PURE__*/React.createElement("span", {
+      }, /*#__PURE__*/React.createElement("span", null, streaming ? "Отчёт пишется" : m.stopWhy === "restart" ? "Отчёт оборван" : m.stopped || m.status === "stopped" ? "Отчёт остановлен" : "Отчёт"), !streaming && (m.created_at || m.phase === "done") && /*#__PURE__*/React.createElement("span", null, srcDay(m.created_at || localDay())), !streaming && rpTook(m) && !(m.stopped || m.lost || m.status === "stopped") && /*#__PURE__*/React.createElement("span", null, "\u0441\u043E\u0431\u0440\u0430\u043D \u0437\u0430 ", rpTook(m)), m.report_owner && me && m.report_owner !== me.username && /*#__PURE__*/React.createElement("span", {
         className: "shr-owner"
       }, "\u043F\u043E\u0434\u0435\u043B\u0438\u043B\u0441\u044F: ", m.owner_name || m.report_owner)), /*#__PURE__*/React.createElement("h1", {
         className: "rp-title"
@@ -18303,10 +18865,10 @@ function AIPage() {
         className: "dr-fade-in"
       }, /*#__PURE__*/React.createElement(InsightsWidget, {
         insights: m.insights
-      })), (m.status === "stopped" || m.stopped) && !m.lost && !streaming && /*#__PURE__*/React.createElement("div", {
+      })), (m.status === "stopped" || m.stopped) && !m.lost && !streaming && !(m.stopWhy === "restart" && m.err) && /*#__PURE__*/React.createElement("div", {
         className: "ai-stopped",
         role: "status"
-      }, "\u041E\u0442\u0447\u0451\u0442 \u043E\u0441\u0442\u0430\u043D\u043E\u0432\u043B\u0435\u043D \u0434\u043E \u043A\u043E\u043D\u0446\u0430 \u043F\u0440\u043E\u0433\u043E\u043D\u0430 \u2014 \u0437\u0434\u0435\u0441\u044C \u0442\u043E, \u0447\u0442\u043E \u0443\u0441\u043F\u0435\u043B\u043E \u043F\u0440\u0438\u0439\u0442\u0438."), m.err && !streaming && /*#__PURE__*/React.createElement(AiError, {
+      }, m.stopWhy === "restart" ? "Отчёт оборван обновлением сервиса — здесь то, что успело прийти. Чтобы получить его целиком, соберите заново." : m.stopWhy === "idle" ? "Отчёт остановлен: за ним никто не следил — здесь то, что успело прийти." : "Отчёт остановлен до конца прогона — здесь то, что успело прийти."), m.err && !streaming && /*#__PURE__*/React.createElement(AiError, {
         text: m.err,
         onRetry: userQ && userQ !== "Аудит-отчёт" ? () => retryLast(userQ, "report") : null
       }), m.verification && /*#__PURE__*/React.createElement(VerificationBanner, {
@@ -18375,6 +18937,7 @@ function AIPage() {
       detail: now.detail,
       elapsed: elapsed,
       note: m.route || isDeck ? runNoteQuick(m, elapsed) : "",
+      link: runLinkText(m, isDeck ? "Презентация" : "Ответ"),
       trail: collapseTools(m.tools),
       action: prevQ && (m.route === "answer" || m.route === "reply") ? /*#__PURE__*/React.createElement("button", {
         type: "button",
@@ -18483,9 +19046,9 @@ function AIPage() {
     className: "al-runbar-text"
   }, /*#__PURE__*/React.createElement("span", {
     className: "al-runbar-full"
-  }, "\u0421\u043E\u0431\u0438\u0440\u0430\u044E \u043E\u0442\u0447\u0451\u0442", lastDeep && drLeftText(drEta(lastDeep)) ? " — " + drLeftText(drEta(lastDeep)) : ""), /*#__PURE__*/React.createElement("span", {
+  }, lastDeep && lastDeep.reconn ? "Нет связи — отчёт собирается на сервере" : "Собираю отчёт" + (lastDeep && drLeftText(drEta(lastDeep)) ? " — " + drLeftText(drEta(lastDeep)) : "")), /*#__PURE__*/React.createElement("span", {
     className: "al-runbar-short"
-  }, lastDeep && drLeftShort(drEta(lastDeep)) || "Собираю отчёт")), /*#__PURE__*/React.createElement("span", {
+  }, lastDeep && lastDeep.reconn ? "Нет связи" : lastDeep && drLeftShort(drEta(lastDeep)) || "Собираю отчёт")), /*#__PURE__*/React.createElement("span", {
     className: "al-runbar-el"
   }, fmtEl(elapsed)), lastDeep && (lastDeep.text || "").length > 400 && /*#__PURE__*/React.createElement("button", {
     className: "al-runbar-btn",
@@ -39816,7 +40379,7 @@ const IcBx = {
     d: "M19 12a7 7 0 00-.1-1.2l2-1.5-2-3.4-2.3.9a7 7 0 00-2-1.2L14.2 3h-4.4l-.4 2.6a7 7 0 00-2 1.2l-2.3-.9-2 3.4 2 1.5A7 7 0 005 12c0 .4 0 .8.1 1.2l-2 1.5 2 3.4 2.3-.9a7 7 0 002 1.2l.4 2.6h4.4l.4-2.6a7 7 0 002-1.2l2.3.9 2-3.4-2-1.5c.1-.4.1-.8.1-1.2z"
   }))
 };
-const bxIcon = k => k === "report_shared" ? IcBx.report : k === "ticket" || k === "team_ticket" || k === "team_ai_minus" || k === "case_msg" || k === "case_mention" || k === "case_reply" ? IcSay.row : k === "case_added" || k === "case_role" || k === "case_removed" || k === "case_left" || k === "case_owner" ? IcBx.people : IcBx.case;
+const bxIcon = k => k === "report_shared" || k === "ai_ready" || k === "ai_cut" ? IcBx.report : k === "ticket" || k === "team_ticket" || k === "team_ai_minus" || k === "case_msg" || k === "case_mention" || k === "case_reply" ? IcSay.row : k === "case_added" || k === "case_role" || k === "case_removed" || k === "case_left" || k === "case_owner" ? IcBx.people : IcBx.case;
 const bxSnip = it => it && it.ref && it.ref.snippet ? `«${it.ref.snippet}»` : "";
 // «только что · 5 мин · 2 ч · вчера · 3 окт» — свежесть важнее точного времени
 const bxAgo = iso => {
@@ -40757,6 +41320,14 @@ function Shell() {
       msg: msg ? +msg : null
     } : null);else if (k === "report") {
       _pendingReport = +id;
+      setPage("ai");
+      try {
+        window.dispatchEvent(new Event("al-open-report"));
+      } catch {}
+    }
+    // прогон ИИ-помощника без сохранённого отчёта (оборван, не собрался) — открываем разговор
+    else if (k === "chat") {
+      _pendingSession = +id;
       setPage("ai");
       try {
         window.dispatchEvent(new Event("al-open-report"));
