@@ -2998,10 +2998,15 @@ function EvRow({e,today,past}){
 }
 
 // Карточка итогов: обложка, кто делится, о чём, действия
-function EvJournal({d,onEdit,onChanged}){
+function EvJournal({d,onEdit,onChanged,canFront}){
   const e=d.event||{}, open=evDocUrl(d.id), names=(d.authors||[]).map(a=>a.name).filter(Boolean);
   const caseItem={kind:"news",url:location.origin+location.pathname+open,title:d.title,
     meta:{source:"events",domain:"AuditLens · итоги от коллег",ts:d.published_at,summary:d.annotation||"",group:"events"}};
+  const[fronting,setFronting]=useState(false);
+  const toFront=()=>{ if(!window.confirm("Показать эти итоги на главной странице «Новостных обзоров» и сообщить коллегам?\n\nВсем придёт уведомление в колокольчик, а завтра итоги войдут в письмо «Выпуск дня».")) return;
+    setFronting(true);
+    evReq("POST",`/api/events/doc/${d.id}/front`,"{}").then(()=>{ evTrk("event_doc_front",{doc:d.id}); onChanged&&onChanged(); })
+      .catch(()=>{}).finally(()=>setFronting(false)); };
   const restore=()=>evReq("PUT",`/api/events/doc/${d.id}`,JSON.stringify({published:true}))
     .then(()=>{ evTrk("event_doc_restore",{doc:d.id}); onChanged&&onChanged(); }).catch(()=>{});
   return <article className={"surface ev-j"+(d.withdrawn?" off":"")}>
@@ -3010,6 +3015,7 @@ function EvJournal({d,onEdit,onChanged}){
     <div>
       <div className="ev-j-eb"><span className="ev-tag reg">{evKind(d)}</span>
         {d.withdrawn&&<span className="ev-tag warn" data-tip="Коллеги этот документ не видят. Видят только авторы — чтобы вернуть.">Снято с публикации</span>}
+        {!d.withdrawn&&d.pending&&d.can_edit&&<span className="ev-tag" data-tip="В разделе итоги видны всем. На главной странице и в рассылке они появятся после подтверждения владельца сервиса.">на главной — после подтверждения</span>}
         {e.title&&<span>{e.title}</span>}{e.starts_on&&<><i>·</i><span>{evDate(e)} {evSpan(e).y}</span></>}
         {e.place&&<><i>·</i><span>{e.place}</span></>}</div>
       <h3 className="ev-j-t"><a href={open}>{d.title}</a></h3>
@@ -3023,6 +3029,8 @@ function EvJournal({d,onEdit,onChanged}){
         <a className="btn btn-ghost" href={`/api/events/doc/${d.id}/file`} download={d.filename}
            onClick={()=>evTrk("event_doc_download",{doc:d.id,from:"card"})}><EvIc.down/>Скачать PDF</a>
         {!d.withdrawn&&<CaseAddBtn variant="ghost" item={caseItem} src="event_doc"/>}
+        {canFront&&d.pending&&!d.withdrawn&&<button type="button" className="btn btn-ghost" disabled={fronting} onClick={toFront}
+          data-tip="Плашка и лента на главной на 7 дней, уведомление всем, блок в завтрашнем письме">Показать на главной</button>}
         {d.can_edit&&d.withdrawn&&<button type="button" className="btn btn-ghost" onClick={restore}>Вернуть в публикацию</button>}
         {d.can_edit&&<button type="button" className="btn btn-ghost" onClick={()=>onEdit&&onEdit(d)}
           data-tip="Поправить текст, заменить файл или снять с публикации — доступно авторам">Править</button>}
@@ -3159,16 +3167,9 @@ function EvEdit({d,onClose,onSaved}){
       evTrk("event_doc_edit",{doc:d.id}); onSaved(); close(); }
     catch(e){ setErr(String(e&&e.message||e)); } finally{ setBusy(false); } };
   const pick=async(e)=>{ const f=e.target.files&&e.target.files[0]; e.target.value=""; if(!f)return;
-    if(!/\.pdf$/i.test(f.name)&&f.type!=="application/pdf"){ setErr("Нужен файл PDF. Word и PowerPoint сохраните в PDF."); return; }
-    if(f.size>20*1024*1024){ setErr("Файл больше 20 МБ."); return; }
-    setErr(null);
-    const n=Math.max(1,Math.ceil(f.size/EV_PART)), key=Math.random().toString(36).slice(2,12)+Date.now().toString(36);
-    setUp({name:f.name,pct:0});
-    try{ let last=null;
-      for(let i=0;i<n;i++){
-        last=await evReq("POST",`/api/events/doc/${d.id}/file?up=${key}&i=${i}&of=${n}`,f.slice(i*EV_PART,(i+1)*EV_PART),
-          {"Content-Type":"application/octet-stream","X-Filename":encodeURIComponent(f.name)});
-        setUp({name:f.name,pct:Math.round((i+1)/n*100)}); }
+    const bad=evPdfBad(f); if(bad){ setErr(bad); return; }
+    setErr(null); setUp({name:f.name,pct:0});
+    try{ const last=await evUpload(`/api/events/doc/${d.id}/file`,f,pct=>setUp({name:f.name,pct}));
       if(last&&last.doc){ setFile({name:last.doc.filename,pages:last.doc.pages});
         evTrk("event_doc_file",{doc:d.id,pages:last.doc.pages}); onSaved(); }
     }catch(er){ setErr(String(er&&er.message||er)); } finally{ setUp(null); } };
@@ -3203,11 +3204,186 @@ function EvEdit({d,onClose,onSaved}){
   </RvModal>;
 }
 
+// Загрузка файла частями (прокси не пропускает тело больше мегабайта); ответ — от последней части
+const evUpload=async(url,f,onPct)=>{
+  const n=Math.max(1,Math.ceil(f.size/EV_PART)), key=Math.random().toString(36).slice(2,12)+Date.now().toString(36);
+  let last=null;
+  for(let i=0;i<n;i++){
+    last=await evReq("POST",`${url}?up=${key}&i=${i}&of=${n}`,f.slice(i*EV_PART,(i+1)*EV_PART),
+      {"Content-Type":"application/octet-stream","X-Filename":encodeURIComponent(f.name)});
+    onPct&&onPct(Math.round((i+1)/n*100)); }
+  return last; };
+const evPdfBad=f=>!f?"":(!/\.pdf$/i.test(f.name)&&f.type!=="application/pdf")?"Нужен файл PDF. Word и PowerPoint сохраните в PDF."
+  :f.size>20*1024*1024?"Файл больше 20 МБ.":"";
+
+// Поля мероприятия — общие для «Предложить мероприятие» и нового мероприятия в форме итогов
+const EV_NEW={title:"",starts_on:"",ends_on:"",place:"",organizer:"",url:""};
+const evNewBody=v=>({title:v.title.trim(),starts_on:v.starts_on,ends_on:v.ends_on||null,place:v.place.trim(),
+  online:/онлайн|online|вебинар/i.test(v.place),organizer:v.organizer.trim(),url:v.url.trim()});
+const evNewOk=v=>v.title.trim().length>=4&&!!v.starts_on;
+function EvEventFields({v,set}){
+  const u=k=>e=>set({...v,[k]:e.target.value});
+  return <>
+    <label className="ev-f"><span className="ev-lbl">Название мероприятия</span>
+      <input className="ev-inp" value={v.title} maxLength={300} onChange={u("title")} placeholder="Например: форум «Антифрод Россия»"/></label>
+    <div className="ev-grid2">
+      <label className="ev-f"><span className="ev-lbl">Дата начала</span>
+        <input className="ev-inp" type="date" value={v.starts_on} onChange={u("starts_on")}/></label>
+      <label className="ev-f"><span className="ev-lbl">Дата окончания<small>если дольше одного дня</small></span>
+        <input className="ev-inp" type="date" value={v.ends_on} min={v.starts_on||undefined} onChange={u("ends_on")}/></label>
+    </div>
+    <div className="ev-grid2">
+      <label className="ev-f"><span className="ev-lbl">Где</span>
+        <input className="ev-inp" value={v.place} maxLength={160} onChange={u("place")} placeholder="Город и площадка или «онлайн»"/></label>
+      <label className="ev-f"><span className="ev-lbl">Организатор</span>
+        <input className="ev-inp" value={v.organizer} maxLength={160} onChange={u("organizer")}/></label>
+    </div>
+    <label className="ev-f"><span className="ev-lbl">Ссылка на страницу мероприятия<small>если есть</small></span>
+      <input className="ev-inp" value={v.url} maxLength={800} onChange={u("url")} placeholder="https://"/></label>
+  </>;
+}
+
+// «Предложить мероприятие»: сразу встаёт в анонсы с пометкой «добавлено коллегой»
+function EvPropose({onClose,onSaved}){
+  const[v,setV]=useState(EV_NEW);
+  const[busy,setBusy]=useState(false);
+  const[err,setErr]=useState(null);
+  const[exists,setExists]=useState(false);
+  const send=async(close)=>{ setBusy(true); setErr(null);
+    try{ const r=await evReq("POST","/api/events",JSON.stringify(evNewBody(v)));
+      evTrk("event_add",{existing:!!r.existing}); onSaved();
+      if(r.existing)setExists(true); else close(); }
+    catch(e){ setErr(String(e&&e.message||e)); } finally{ setBusy(false); } };
+  return <RvModal onClose={onClose} title="Предложить мероприятие" sub="Появится в анонсах сразу, с пометкой «добавлено коллегой»">
+    {close=>exists?<div className="ev-form">
+        <p className="ev-okn">Такое мероприятие уже есть в анонсах — второй раз добавлять не стали.</p>
+        <div className="ev-form-b"><span className="ev-form-sp"/><button type="button" className="btn btn-primary" onClick={close}>Понятно</button></div></div>
+      :<div className="ev-form">
+        <EvEventFields v={v} set={setV}/>
+        {err&&<div className="ev-err" role="alert">{err}</div>}
+        <div className="ev-form-b"><span className="ev-form-sp"/>
+          <button type="button" className="btn btn-ghost" onClick={close}>Отмена</button>
+          <button type="button" className="btn btn-primary" disabled={busy||!evNewOk(v)} onClick={()=>send(close)}>Добавить в анонсы</button></div>
+      </div>}
+  </RvModal>;
+}
+
+// «Поделиться итогами»: файл → мероприятие → кто был → о чём итоги → опубликовать.
+// Руками заполняется немногое: мероприятие находится по тексту файла, аннотацию набрасывает модель.
+function EvShare({pick,canFront,meName,onClose,onSaved}){
+  const[st,setSt]=useState(null);              // принятый файл: {token,filename,pages,links,title,event,draft}
+  const[up,setUp]=useState(null);              // идёт загрузка: {name,pct}
+  const[err,setErr]=useState(null);
+  const[busy,setBusy]=useState(false);
+  const[drag,setDrag]=useState(false);
+  const[title,setTitle]=useState("");
+  const[ann,setAnn]=useState("");
+  const[hl,setHl]=useState("");
+  const[drafted,setDrafted]=useState(false);
+  const[ev,setEv]=useState(null);              // выбранное мероприятие
+  const[evQ,setEvQ]=useState("");
+  const[isNew,setIsNew]=useState(false);
+  const[nv,setNv]=useState(EV_NEW);
+  const[authors,setAuthors]=useState([]);      // соавторы: [{username,display_name}]
+  const[users,setUsers]=useState(null);
+  const[uq,setUq]=useState("");
+  const[front,setFront]=useState(!!canFront);
+  const inp=useRef(null);
+  useEffect(()=>{ apiFetch("/api/users").then(r=>setUsers((r&&r.users)||[])).catch(()=>setUsers([])); },[]);
+  const take=async(f)=>{ if(!f)return; const bad=evPdfBad(f); if(bad){ setErr(bad); return; }
+    setErr(null); setUp({name:f.name,pct:0});
+    try{ const r=await evUpload("/api/events/upload",f,pct=>setUp({name:f.name,pct}));
+      setSt(r); setTitle(r.title||"");
+      if(r.event){ setEv(r.event); setIsNew(false); }
+      const dr=r.draft||{};
+      if(dr.annotation){ setAnn(dr.annotation); setHl((dr.highlights||[]).join("\n")); setDrafted(true); }
+      evTrk("event_doc_staged",{pages:r.pages,found:!!r.event,draft:!!dr.annotation});
+    }catch(e){ setErr(String(e&&e.message||e)); } finally{ setUp(null); } };
+  const publish=async(close)=>{ setBusy(true); setErr(null);
+    try{ const r=await evReq("POST","/api/events/doc",JSON.stringify({token:st.token,title,annotation:ann,
+        highlights:hl.split("\n"),authors:authors.map(a=>a.username),front:!!(canFront&&front),
+        ...(isNew?{new_event:evNewBody(nv)}:{event_id:ev.id})}));
+      evTrk("event_doc_add",{doc:r.doc_id}); onSaved(r); close(); }
+    catch(e){ setErr(String(e&&e.message||e)); } finally{ setBusy(false); } };
+  const q=evQ.trim().toLowerCase();
+  const evList=(pick||[]).filter(e=>!q||(e.title+" "+e.organizer).toLowerCase().includes(q)).slice(0,6);
+  const uqL=uq.trim().toLowerCase();
+  const uList=uqL.length<2?[]:(users||[]).filter(u=>(u.display_name||"").toLowerCase().includes(uqL)
+    &&!authors.some(a=>a.username===u.username)).slice(0,6);
+  const ready=!!st&&!!title.trim()&&(isNew?evNewOk(nv):!!ev)&&!busy&&!up;
+  return <RvModal onClose={onClose} title="Поделиться итогами мероприятия"
+      sub="Журнал или отчёт появится в разделе «Новостные обзоры» — его увидят все коллеги">
+    {close=><div className="ev-form">
+      {/* ① файл */}
+      <div className="ev-f"><span className="ev-lbl">Файл</span>
+        {st&&!up?<div className="ev-file"><div className="ev-file-n"><b>{st.filename}</b>
+              <span>{evPages(st.pages)}{st.links?` · ${st.links} ${plural(st.links,"ссылка","ссылки","ссылок")} со страниц`:""} · прочитан</span></div>
+            <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={()=>inp.current&&inp.current.click()}>Другой файл</button></div>
+          :<div className={"ev-drop"+(drag?" over":"")+(up?" busy":"")}
+              onDragOver={e=>{e.preventDefault();setDrag(true);}} onDragLeave={()=>setDrag(false)}
+              onDrop={e=>{e.preventDefault();setDrag(false);if(!up)take(e.dataTransfer.files&&e.dataTransfer.files[0]);}}>
+            {up?<><b>{up.name}</b><span role="status">{up.pct<100?`Загружаю… ${up.pct}%`:"Читаю файл и готовлю набросок аннотации…"}</span></>
+              :<><b>Перетащите сюда PDF</b>
+                <button type="button" className="btn btn-ghost btn-sm" onClick={()=>inp.current&&inp.current.click()}>Выбрать файл</button></>}
+          </div>}
+        <input ref={inp} type="file" accept="application/pdf,.pdf" hidden onChange={e=>{const f=e.target.files&&e.target.files[0];e.target.value="";take(f);}}/>
+        <div className="ev-hint">PDF до 20 МБ — будет читаться прямо в AuditLens, по страницам. Word и PowerPoint сохраните в PDF. Документы с пометкой ограниченного доступа и данными клиентов не загружайте.</div></div>
+      {st&&<>
+        {/* ② мероприятие */}
+        <div className="ev-f"><span className="ev-lbl">Мероприятие{ev&&!isNew&&st.event&&ev.id===st.event.id&&<small>нашли по тексту файла</small>}</span>
+          {isNew?<div className="ev-newev"><EvEventFields v={nv} set={setNv}/>
+              <button type="button" className="ev-lnk" onClick={()=>setIsNew(false)}>Выбрать из списка</button></div>
+            :ev?<div className="ev-pick"><span className="ck" aria-hidden="true"><Ic.check/></span>
+              <div className="ev-file-n"><b>{ev.title}</b><span>{[evDate(ev)+" "+evSpan(ev).y,ev.organizer,ev.place].filter(Boolean).join(" · ")}</span></div>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={()=>setEv(null)}>Другое</button></div>
+            :<div>
+              <input className="ev-inp" value={evQ} onChange={e=>setEvQ(e.target.value)} placeholder="Начните вводить название — покажем прошедшие мероприятия" autoFocus/>
+              <div className="ev-sug">{evList.map(e=><button type="button" key={e.id} onClick={()=>{setEv(e);setEvQ("");}}>
+                <b>{e.title}</b><span>{[evDate(e)+" "+evSpan(e).y,e.organizer].filter(Boolean).join(" · ")}</span></button>)}
+                {!evList.length&&<span className="ev-hint">В списке такого нет.</span>}</div>
+              <button type="button" className="ev-lnk" onClick={()=>{setIsNew(true);setNv({...EV_NEW,title:evQ});}}>Мероприятия нет в списке — добавить</button>
+            </div>}</div>
+        {/* ③ кто был */}
+        <div className="ev-f"><span className="ev-lbl">Кто был на мероприятии<small>все они станут авторами и смогут править</small></span>
+          <div className="ev-chips">
+            <span className="ev-chip me"><span className="ev-av">{initials(meName)}</span>{meName||"Вы"} · вы</span>
+            {authors.map(a=><span key={a.username} className="ev-chip"><span className="ev-av">{initials(a.display_name)}</span>{a.display_name}
+              <button type="button" aria-label={`Убрать: ${a.display_name}`} onClick={()=>setAuthors(x=>x.filter(y=>y.username!==a.username))}>×</button></span>)}
+            <span className="ev-add"><input className="ev-inp" value={uq} onChange={e=>setUq(e.target.value)} placeholder="Добавить коллегу по имени"/>
+              {uList.length>0&&<div className="ev-sug pop">{uList.map(u=><button type="button" key={u.username}
+                onClick={()=>{setAuthors(x=>[...x,u]);setUq("");}}><b>{u.display_name}</b></button>)}</div>}
+              {uqL.length>=2&&users&&!uList.length&&<div className="ev-sug pop"><span className="ev-hint">Такого коллеги в AuditLens нет.</span></div>}</span>
+          </div></div>
+        {/* ④ текст карточки */}
+        <label className="ev-f"><span className="ev-lbl">Название</span>
+          <input className="ev-inp" value={title} maxLength={300} onChange={e=>setTitle(e.target.value)}/></label>
+        <div className="ev-f"><span className="ev-lbl">О чём итоги<small>два-три предложения — для карточки и письма</small></span>
+          {drafted&&<div className="ev-draft"><span className="ev-aib">ИИ</span>Набросок сделан по тексту файла. Поправьте: под вашим именем выйдет то, что вы оставите.</div>}
+          <textarea className="ev-ta" aria-label="О чём итоги" value={ann} maxLength={1200} rows={4} onChange={e=>setAnn(e.target.value)}/></div>
+        <label className="ev-f"><span className="ev-lbl">Главное<small>по пункту на строку, до шести</small></span>
+          <textarea className="ev-ta ev-ta-s" value={hl} rows={3} onChange={e=>setHl(e.target.value)}/></label>
+        {canFront?<label className="ev-check"><input type="checkbox" checked={front} onChange={e=>setFront(e.target.checked)}/>
+            <span>Показать на главной странице и сообщить коллегам<small>плашка и лента «Новостных обзоров» на 7 дней, уведомление в колокольчик, блок в письме «Выпуск дня»</small></span></label>
+          :<div className="ev-hint">В разделе «Мероприятия» итоги появятся сразу. На главной странице и в рассылке — после подтверждения владельца сервиса.</div>}
+      </>}
+      {err&&<div className="ev-err" role="alert">{err}</div>}
+      <div className="ev-form-b">
+        <span className="ev-hint ev-form-sp">{st?"Изменить текст, заменить файл или снять с публикации можно в любой момент.":""}</span>
+        <button type="button" className="btn btn-ghost" onClick={close}>Отмена</button>
+        <button type="button" className="btn btn-primary" disabled={!ready} onClick={()=>publish(close)}>Опубликовать</button>
+      </div>
+    </div>}
+  </RvModal>;
+}
+
 function EventsPage({params}){
   const[data,setData]=useState(null);
   const[err,setErr]=useState(null);
   const[all,setAll]=useState(false);
   const[edit,setEdit]=useState(null);          // итоги, которые правит автор
+  const[share,setShare]=useState(false);       // окно «Поделиться итогами»
+  const[propose,setPropose]=useState(false);   // окно «Предложить мероприятие»
+  const me=useMe();
   // раздел остаётся смонтированным, когда скрыт (params приходит пустым) — помним последний адрес
   const last=useRef({}); if(params)last.current=params; const prm=last.current||{};
   const docId=/^\d+$/.test(prm.doc||"")?+prm.doc:null;
@@ -3231,7 +3407,10 @@ function EventsPage({params}){
   return <div className="fade-in evp">
     <div className="fy-seg-mob"><OvSeg page="events"/></div>
     <PageHead eyebrow="Новостные обзоры" title="Мероприятия"
-      meta="Отраслевые конференции, форумы и вебинары: что впереди и что рассказали коллеги, которые там были."/>
+      meta="Отраслевые конференции, форумы и вебинары: что впереди и что рассказали коллеги, которые там были."
+      actions={<>
+        <button type="button" className="btn btn-ghost" onClick={()=>setPropose(true)}>Предложить мероприятие</button>
+        <button type="button" className="btn btn-primary" onClick={()=>setShare(true)}>Поделиться итогами</button></>}/>
     <div className="ev-bar">
       <div className="ptabs" role="tablist" aria-label="Мероприятия">
         <a role="tab" aria-selected={tab==="announce"} className={"ptab"+(tab==="announce"?" on":"")} href="#events">Анонсы <span className="ptab-n">{topical.length}</span></a>
@@ -3268,23 +3447,26 @@ function EventsPage({params}){
             {sitesBad.map(s=><li key={s.key} className="off"><a href={s.url} target="_blank" rel="noopener noreferrer">{s.label}</a>
               <span data-tip="Сайт сегодня не открылся — показано то, что собрано раньше">не открылся{s.ok_at?` · данные от ${fmtDateMsk(s.ok_at)}`:""}</span></li>)}
           </ul>
-          <p className="ev-card-n">Нет нужного мероприятия или хотите поделиться итогами? Напишите в «Обратную связь» внизу меню — добавим.</p>
+          <p className="ev-card-n">Нет нужного мероприятия? <button type="button" className="ev-lnk" onClick={()=>setPropose(true)}>Предложить</button></p>
         </section>
       </aside>
     </div>
     :<>
       <section className="ev-sec">
         <div className="ev-sec-h"><h2 className="eyebrow">Итоги от коллег</h2><span className="who">журналы и отчёты тех, кто был на мероприятии</span></div>
-        {docs.length?docs.map(d=><EvJournal key={d.id+":"+d.v} d={d} onEdit={setEdit} onChanged={load}/>)
-          :<EmptyState title="Итогов пока нет" text="Здесь появятся журналы и отчёты коллег о мероприятиях, на которых они были."/>}
+        {docs.length?docs.map(d=><EvJournal key={d.id+":"+d.v} d={d} onEdit={setEdit} onChanged={load} canFront={!!data.can_front}/>)
+          :<EmptyState title="Итогов пока нет" text="Здесь появятся журналы и отчёты коллег о мероприятиях, на которых они были. Были на мероприятии — нажмите «Поделиться итогами»."/>}
       </section>
       {past.length>0&&<section className="ev-sec ev-past">
-        <div className="ev-sec-h"><h2 className="eyebrow">Прошли недавно</h2><span className="who">итогов от коллег пока нет — если вы там были, расскажите через «Обратную связь»</span></div>
+        <div className="ev-sec-h"><h2 className="eyebrow">Прошли недавно</h2><span className="who">итогов от коллег пока нет — если вы там были, <button type="button" className="ev-lnk" onClick={()=>setShare(true)}>поделитесь</button></span></div>
         <div className="surface ev-list">{past.slice(0,12).map(e=><EvRow key={e.id} e={e} today={data.today} past/>)}</div>
       </section>}
     </>}
     {docId&&<OverlayBoundary name="event-doc" onClose={closeDoc}><EvReader docId={docId} startPage={+prm.p||1} onClose={closeDoc}/></OverlayBoundary>}
     {edit&&<OverlayBoundary name="event-edit" onClose={()=>setEdit(null)}><EvEdit key={edit.id} d={edit} onClose={()=>setEdit(null)} onSaved={load}/></OverlayBoundary>}
+    {share&&<OverlayBoundary name="event-share" onClose={()=>setShare(false)}><EvShare pick={data.pick} canFront={!!data.can_front} meName={me&&me.name}
+      onClose={()=>setShare(false)} onSaved={()=>{ load(); location.hash="#events?tab=results"; }}/></OverlayBoundary>}
+    {propose&&<OverlayBoundary name="event-propose" onClose={()=>setPropose(false)}><EvPropose onClose={()=>setPropose(false)} onSaved={load}/></OverlayBoundary>}
   </div>;
 }
 

@@ -1501,6 +1501,125 @@ def events_doc(doc_id: int, user: CurrentUser = Depends(get_current_user)):
     return d
 
 
+class EventNew(BaseModel):
+    title: str
+    starts_on: str
+    ends_on: Optional[str] = None
+    place: str = ""
+    online: bool = False
+    organizer: str = ""
+    url: str = ""
+
+
+def _events_add(body: "EventNew", username: str) -> dict:
+    from datetime import date as _date
+    from . import events
+    try:
+        a = _date.fromisoformat((body.starts_on or "")[:10])
+        b = _date.fromisoformat(body.ends_on[:10]) if body.ends_on else None
+    except ValueError:
+        raise HTTPException(400, "Укажите дату мероприятия.")
+    try:
+        return events.add_event(title=body.title, starts_on=a, ends_on=b, place=body.place, online=body.online,
+                                organizer=body.organizer, url=body.url, added_by=username)
+    except events.DocError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/events")
+def events_propose(body: EventNew, user: CurrentUser = Depends(get_current_user)):
+    """Коллега предлагает мероприятие: оно сразу встаёт в анонсы с пометкой «добавлено коллегой».
+    Такое уже есть — вернём его, дубля не будет."""
+    r = _events_add(body, user.username)
+    try:
+        userdata.log_event(user.username, "event_add", {"event_id": r["event_id"], "existing": r["existing"]})
+    except Exception:  # noqa: BLE001
+        pass
+    return r
+
+
+@app.post("/api/events/upload")
+async def events_upload(request: Request, up: str, i: int, of: int,
+                        user: CurrentUser = Depends(get_current_user)):
+    """Файл итогов до публикации (частями, как замена файла). С последней частью — что в нём нашли:
+    название, страницы, мероприятие, набросок аннотации."""
+    from urllib.parse import unquote
+    from . import events
+    chunk = await request.body()
+    try:
+        whole = events.put_part(user.username, up, i, of, chunk)
+        if whole is None:
+            return {"ok": True, "got": i + 1, "of": of}
+        st = await asyncio.to_thread(events.stage_file, user.username, up, whole,
+                                     unquote(request.headers.get("x-filename", "")))
+    except events.DocError as e:
+        raise HTTPException(400, str(e))
+    doc_text = st.pop("text", "")
+    try:
+        draft = await asyncio.wait_for(events.draft_annotation(doc_text), timeout=28)
+    except Exception:  # noqa: BLE001 — набросок не обязателен
+        draft = {}
+    return {"ok": True, "done": True, **st, "draft": draft}
+
+
+class EventDocNew(BaseModel):
+    token: str
+    event_id: Optional[int] = None
+    new_event: Optional[EventNew] = None
+    authors: list[str] = []
+    title: str = ""
+    annotation: str = ""
+    highlights: list[str] = []
+    front: bool = False           # сразу на главную и сообщить коллегам — решает только владелец сервиса
+
+
+@app.post("/api/events/doc")
+async def events_doc_new(body: EventDocNew, user: CurrentUser = Depends(get_current_user)):
+    """Коллега публикует итоги мероприятия. В разделе они видны сразу; на главную, в колокольчик
+    всем и в письмо идут после подтверждения владельца сервиса (его собственные — сразу, если отмечено)."""
+    from . import events
+    st = events.staged(user.username, body.token)
+    if not st:
+        raise HTTPException(400, "Файл не найден — приложите его ещё раз.")
+    if not body.event_id and not body.new_event:
+        raise HTTPException(400, "Выберите мероприятие.")
+    event_id = body.event_id or _events_add(body.new_event, user.username)["event_id"]
+    admin = telemetry.is_admin(user.username)
+    front = admin and body.front
+    try:
+        r = await asyncio.to_thread(
+            events.add_doc, data=st["data"], filename=st["name"], event_id=event_id,
+            authors=events.known_users([user.username, *body.authors]), created_by=user.username,
+            title=body.title, annotation=body.annotation, highlights=body.highlights,
+            front_days=events.FRONT_DAYS if front else 0)
+    except events.DocError as e:
+        raise HTTPException(400, str(e))
+    events.unstage(user.username, body.token)
+    if front:
+        events.announce(r["doc_id"], user.username)
+    else:
+        events.notify_owners(r["doc_id"], user.username, sorted(telemetry._env_users("ADMIN_USERS")))
+    try:
+        userdata.log_event(user.username, "event_doc_add", {"doc_id": r["doc_id"], "pages": r["pages"],
+                                                           "front": front})
+    except Exception:  # noqa: BLE001
+        pass
+    return {"doc_id": r["doc_id"], "on_front": front}
+
+
+@app.post("/api/events/doc/{doc_id}/front")
+def events_doc_front(doc_id: int, user: CurrentUser = Depends(get_current_user)):
+    """Владелец сервиса: показать итоги коллеги на главной и сообщить всем (колокольчик, письмо следующего дня)."""
+    from . import events
+    if not telemetry.is_admin(user.username):
+        raise HTTPException(403, "admin only")
+    owner = events.doc_owner(doc_id)
+    if not owner:
+        raise HTTPException(404, "документ не найден")
+    events.show_on_front(doc_id)
+    return {"ok": True, "notified": events.announce(doc_id, owner)}
+
+
 class EventDocEdit(BaseModel):
     title: Optional[str] = None
     annotation: Optional[str] = None

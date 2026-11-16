@@ -1,4 +1,4 @@
-// Собрано из app.jsx (sha256 84b8d082859aac9a018077d5ede46a7867c6b80b2d955ef1e253197ccf8fb839): scripts/build_frontend.js. Правьте .jsx, не этот файл.
+// Собрано из app.jsx (sha256 5461e7d4a86a582fd011fcdae56c5693d8e2a06b6e7e2f6ec8a0b9aacbb81aee): scripts/build_frontend.js. Правьте .jsx, не этот файл.
 function _extends() { return _extends = Object.assign ? Object.assign.bind() : function (n) { for (var e = 1; e < arguments.length; e++) { var t = arguments[e]; for (var r in t) ({}).hasOwnProperty.call(t, r) && (n[r] = t[r]); } return n; }, _extends.apply(null, arguments); }
 /* global React, ReactDOM */
 const {
@@ -6270,7 +6270,8 @@ function EvRow({
 function EvJournal({
   d,
   onEdit,
-  onChanged
+  onChanged,
+  canFront
 }) {
   const e = d.event || {},
     open = evDocUrl(d.id),
@@ -6286,6 +6287,17 @@ function EvJournal({
       summary: d.annotation || "",
       group: "events"
     }
+  };
+  const [fronting, setFronting] = useState(false);
+  const toFront = () => {
+    if (!window.confirm("Показать эти итоги на главной странице «Новостных обзоров» и сообщить коллегам?\n\nВсем придёт уведомление в колокольчик, а завтра итоги войдут в письмо «Выпуск дня».")) return;
+    setFronting(true);
+    evReq("POST", `/api/events/doc/${d.id}/front`, "{}").then(() => {
+      evTrk("event_doc_front", {
+        doc: d.id
+      });
+      onChanged && onChanged();
+    }).catch(() => {}).finally(() => setFronting(false));
   };
   const restore = () => evReq("PUT", `/api/events/doc/${d.id}`, JSON.stringify({
     published: true
@@ -6314,7 +6326,10 @@ function EvJournal({
   }, evKind(d)), d.withdrawn && /*#__PURE__*/React.createElement("span", {
     className: "ev-tag warn",
     "data-tip": "\u041A\u043E\u043B\u043B\u0435\u0433\u0438 \u044D\u0442\u043E\u0442 \u0434\u043E\u043A\u0443\u043C\u0435\u043D\u0442 \u043D\u0435 \u0432\u0438\u0434\u044F\u0442. \u0412\u0438\u0434\u044F\u0442 \u0442\u043E\u043B\u044C\u043A\u043E \u0430\u0432\u0442\u043E\u0440\u044B \u2014 \u0447\u0442\u043E\u0431\u044B \u0432\u0435\u0440\u043D\u0443\u0442\u044C."
-  }, "\u0421\u043D\u044F\u0442\u043E \u0441 \u043F\u0443\u0431\u043B\u0438\u043A\u0430\u0446\u0438\u0438"), e.title && /*#__PURE__*/React.createElement("span", null, e.title), e.starts_on && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("i", null, "\xB7"), /*#__PURE__*/React.createElement("span", null, evDate(e), " ", evSpan(e).y)), e.place && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("i", null, "\xB7"), /*#__PURE__*/React.createElement("span", null, e.place))), /*#__PURE__*/React.createElement("h3", {
+  }, "\u0421\u043D\u044F\u0442\u043E \u0441 \u043F\u0443\u0431\u043B\u0438\u043A\u0430\u0446\u0438\u0438"), !d.withdrawn && d.pending && d.can_edit && /*#__PURE__*/React.createElement("span", {
+    className: "ev-tag",
+    "data-tip": "\u0412 \u0440\u0430\u0437\u0434\u0435\u043B\u0435 \u0438\u0442\u043E\u0433\u0438 \u0432\u0438\u0434\u043D\u044B \u0432\u0441\u0435\u043C. \u041D\u0430 \u0433\u043B\u0430\u0432\u043D\u043E\u0439 \u0441\u0442\u0440\u0430\u043D\u0438\u0446\u0435 \u0438 \u0432 \u0440\u0430\u0441\u0441\u044B\u043B\u043A\u0435 \u043E\u043D\u0438 \u043F\u043E\u044F\u0432\u044F\u0442\u0441\u044F \u043F\u043E\u0441\u043B\u0435 \u043F\u043E\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0435\u043D\u0438\u044F \u0432\u043B\u0430\u0434\u0435\u043B\u044C\u0446\u0430 \u0441\u0435\u0440\u0432\u0438\u0441\u0430."
+  }, "\u043D\u0430 \u0433\u043B\u0430\u0432\u043D\u043E\u0439 \u2014 \u043F\u043E\u0441\u043B\u0435 \u043F\u043E\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0435\u043D\u0438\u044F"), e.title && /*#__PURE__*/React.createElement("span", null, e.title), e.starts_on && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("i", null, "\xB7"), /*#__PURE__*/React.createElement("span", null, evDate(e), " ", evSpan(e).y)), e.place && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("i", null, "\xB7"), /*#__PURE__*/React.createElement("span", null, e.place))), /*#__PURE__*/React.createElement("h3", {
     className: "ev-j-t"
   }, /*#__PURE__*/React.createElement("a", {
     href: open
@@ -6348,7 +6363,13 @@ function EvJournal({
     variant: "ghost",
     item: caseItem,
     src: "event_doc"
-  }), d.can_edit && d.withdrawn && /*#__PURE__*/React.createElement("button", {
+  }), canFront && d.pending && !d.withdrawn && /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "btn btn-ghost",
+    disabled: fronting,
+    onClick: toFront,
+    "data-tip": "\u041F\u043B\u0430\u0448\u043A\u0430 \u0438 \u043B\u0435\u043D\u0442\u0430 \u043D\u0430 \u0433\u043B\u0430\u0432\u043D\u043E\u0439 \u043D\u0430 7 \u0434\u043D\u0435\u0439, \u0443\u0432\u0435\u0434\u043E\u043C\u043B\u0435\u043D\u0438\u0435 \u0432\u0441\u0435\u043C, \u0431\u043B\u043E\u043A \u0432 \u0437\u0430\u0432\u0442\u0440\u0430\u0448\u043D\u0435\u043C \u043F\u0438\u0441\u044C\u043C\u0435"
+  }, "\u041F\u043E\u043A\u0430\u0437\u0430\u0442\u044C \u043D\u0430 \u0433\u043B\u0430\u0432\u043D\u043E\u0439"), d.can_edit && d.withdrawn && /*#__PURE__*/React.createElement("button", {
     type: "button",
     className: "btn btn-ghost",
     onClick: restore
@@ -6753,33 +6774,21 @@ function EvEdit({
     const f = e.target.files && e.target.files[0];
     e.target.value = "";
     if (!f) return;
-    if (!/\.pdf$/i.test(f.name) && f.type !== "application/pdf") {
-      setErr("Нужен файл PDF. Word и PowerPoint сохраните в PDF.");
-      return;
-    }
-    if (f.size > 20 * 1024 * 1024) {
-      setErr("Файл больше 20 МБ.");
+    const bad = evPdfBad(f);
+    if (bad) {
+      setErr(bad);
       return;
     }
     setErr(null);
-    const n = Math.max(1, Math.ceil(f.size / EV_PART)),
-      key = Math.random().toString(36).slice(2, 12) + Date.now().toString(36);
     setUp({
       name: f.name,
       pct: 0
     });
     try {
-      let last = null;
-      for (let i = 0; i < n; i++) {
-        last = await evReq("POST", `/api/events/doc/${d.id}/file?up=${key}&i=${i}&of=${n}`, f.slice(i * EV_PART, (i + 1) * EV_PART), {
-          "Content-Type": "application/octet-stream",
-          "X-Filename": encodeURIComponent(f.name)
-        });
-        setUp({
-          name: f.name,
-          pct: Math.round((i + 1) / n * 100)
-        });
-      }
+      const last = await evUpload(`/api/events/doc/${d.id}/file`, f, pct => setUp({
+        name: f.name,
+        pct
+      }));
       if (last && last.doc) {
         setFile({
           name: last.doc.filename,
@@ -6896,6 +6905,481 @@ function EvEdit({
     onClick: () => save(close)
   }, "\u0421\u043E\u0445\u0440\u0430\u043D\u0438\u0442\u044C"))));
 }
+
+// Загрузка файла частями (прокси не пропускает тело больше мегабайта); ответ — от последней части
+const evUpload = async (url, f, onPct) => {
+  const n = Math.max(1, Math.ceil(f.size / EV_PART)),
+    key = Math.random().toString(36).slice(2, 12) + Date.now().toString(36);
+  let last = null;
+  for (let i = 0; i < n; i++) {
+    last = await evReq("POST", `${url}?up=${key}&i=${i}&of=${n}`, f.slice(i * EV_PART, (i + 1) * EV_PART), {
+      "Content-Type": "application/octet-stream",
+      "X-Filename": encodeURIComponent(f.name)
+    });
+    onPct && onPct(Math.round((i + 1) / n * 100));
+  }
+  return last;
+};
+const evPdfBad = f => !f ? "" : !/\.pdf$/i.test(f.name) && f.type !== "application/pdf" ? "Нужен файл PDF. Word и PowerPoint сохраните в PDF." : f.size > 20 * 1024 * 1024 ? "Файл больше 20 МБ." : "";
+
+// Поля мероприятия — общие для «Предложить мероприятие» и нового мероприятия в форме итогов
+const EV_NEW = {
+  title: "",
+  starts_on: "",
+  ends_on: "",
+  place: "",
+  organizer: "",
+  url: ""
+};
+const evNewBody = v => ({
+  title: v.title.trim(),
+  starts_on: v.starts_on,
+  ends_on: v.ends_on || null,
+  place: v.place.trim(),
+  online: /онлайн|online|вебинар/i.test(v.place),
+  organizer: v.organizer.trim(),
+  url: v.url.trim()
+});
+const evNewOk = v => v.title.trim().length >= 4 && !!v.starts_on;
+function EvEventFields({
+  v,
+  set
+}) {
+  const u = k => e => set({
+    ...v,
+    [k]: e.target.value
+  });
+  return /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("label", {
+    className: "ev-f"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "ev-lbl"
+  }, "\u041D\u0430\u0437\u0432\u0430\u043D\u0438\u0435 \u043C\u0435\u0440\u043E\u043F\u0440\u0438\u044F\u0442\u0438\u044F"), /*#__PURE__*/React.createElement("input", {
+    className: "ev-inp",
+    value: v.title,
+    maxLength: 300,
+    onChange: u("title"),
+    placeholder: "\u041D\u0430\u043F\u0440\u0438\u043C\u0435\u0440: \u0444\u043E\u0440\u0443\u043C \xAB\u0410\u043D\u0442\u0438\u0444\u0440\u043E\u0434 \u0420\u043E\u0441\u0441\u0438\u044F\xBB"
+  })), /*#__PURE__*/React.createElement("div", {
+    className: "ev-grid2"
+  }, /*#__PURE__*/React.createElement("label", {
+    className: "ev-f"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "ev-lbl"
+  }, "\u0414\u0430\u0442\u0430 \u043D\u0430\u0447\u0430\u043B\u0430"), /*#__PURE__*/React.createElement("input", {
+    className: "ev-inp",
+    type: "date",
+    value: v.starts_on,
+    onChange: u("starts_on")
+  })), /*#__PURE__*/React.createElement("label", {
+    className: "ev-f"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "ev-lbl"
+  }, "\u0414\u0430\u0442\u0430 \u043E\u043A\u043E\u043D\u0447\u0430\u043D\u0438\u044F", /*#__PURE__*/React.createElement("small", null, "\u0435\u0441\u043B\u0438 \u0434\u043E\u043B\u044C\u0448\u0435 \u043E\u0434\u043D\u043E\u0433\u043E \u0434\u043D\u044F")), /*#__PURE__*/React.createElement("input", {
+    className: "ev-inp",
+    type: "date",
+    value: v.ends_on,
+    min: v.starts_on || undefined,
+    onChange: u("ends_on")
+  }))), /*#__PURE__*/React.createElement("div", {
+    className: "ev-grid2"
+  }, /*#__PURE__*/React.createElement("label", {
+    className: "ev-f"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "ev-lbl"
+  }, "\u0413\u0434\u0435"), /*#__PURE__*/React.createElement("input", {
+    className: "ev-inp",
+    value: v.place,
+    maxLength: 160,
+    onChange: u("place"),
+    placeholder: "\u0413\u043E\u0440\u043E\u0434 \u0438 \u043F\u043B\u043E\u0449\u0430\u0434\u043A\u0430 \u0438\u043B\u0438 \xAB\u043E\u043D\u043B\u0430\u0439\u043D\xBB"
+  })), /*#__PURE__*/React.createElement("label", {
+    className: "ev-f"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "ev-lbl"
+  }, "\u041E\u0440\u0433\u0430\u043D\u0438\u0437\u0430\u0442\u043E\u0440"), /*#__PURE__*/React.createElement("input", {
+    className: "ev-inp",
+    value: v.organizer,
+    maxLength: 160,
+    onChange: u("organizer")
+  }))), /*#__PURE__*/React.createElement("label", {
+    className: "ev-f"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "ev-lbl"
+  }, "\u0421\u0441\u044B\u043B\u043A\u0430 \u043D\u0430 \u0441\u0442\u0440\u0430\u043D\u0438\u0446\u0443 \u043C\u0435\u0440\u043E\u043F\u0440\u0438\u044F\u0442\u0438\u044F", /*#__PURE__*/React.createElement("small", null, "\u0435\u0441\u043B\u0438 \u0435\u0441\u0442\u044C")), /*#__PURE__*/React.createElement("input", {
+    className: "ev-inp",
+    value: v.url,
+    maxLength: 800,
+    onChange: u("url"),
+    placeholder: "https://"
+  })));
+}
+
+// «Предложить мероприятие»: сразу встаёт в анонсы с пометкой «добавлено коллегой»
+function EvPropose({
+  onClose,
+  onSaved
+}) {
+  const [v, setV] = useState(EV_NEW);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState(null);
+  const [exists, setExists] = useState(false);
+  const send = async close => {
+    setBusy(true);
+    setErr(null);
+    try {
+      const r = await evReq("POST", "/api/events", JSON.stringify(evNewBody(v)));
+      evTrk("event_add", {
+        existing: !!r.existing
+      });
+      onSaved();
+      if (r.existing) setExists(true);else close();
+    } catch (e) {
+      setErr(String(e && e.message || e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return /*#__PURE__*/React.createElement(RvModal, {
+    onClose: onClose,
+    title: "\u041F\u0440\u0435\u0434\u043B\u043E\u0436\u0438\u0442\u044C \u043C\u0435\u0440\u043E\u043F\u0440\u0438\u044F\u0442\u0438\u0435",
+    sub: "\u041F\u043E\u044F\u0432\u0438\u0442\u0441\u044F \u0432 \u0430\u043D\u043E\u043D\u0441\u0430\u0445 \u0441\u0440\u0430\u0437\u0443, \u0441 \u043F\u043E\u043C\u0435\u0442\u043A\u043E\u0439 \xAB\u0434\u043E\u0431\u0430\u0432\u043B\u0435\u043D\u043E \u043A\u043E\u043B\u043B\u0435\u0433\u043E\u0439\xBB"
+  }, close => exists ? /*#__PURE__*/React.createElement("div", {
+    className: "ev-form"
+  }, /*#__PURE__*/React.createElement("p", {
+    className: "ev-okn"
+  }, "\u0422\u0430\u043A\u043E\u0435 \u043C\u0435\u0440\u043E\u043F\u0440\u0438\u044F\u0442\u0438\u0435 \u0443\u0436\u0435 \u0435\u0441\u0442\u044C \u0432 \u0430\u043D\u043E\u043D\u0441\u0430\u0445 \u2014 \u0432\u0442\u043E\u0440\u043E\u0439 \u0440\u0430\u0437 \u0434\u043E\u0431\u0430\u0432\u043B\u044F\u0442\u044C \u043D\u0435 \u0441\u0442\u0430\u043B\u0438."), /*#__PURE__*/React.createElement("div", {
+    className: "ev-form-b"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "ev-form-sp"
+  }), /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "btn btn-primary",
+    onClick: close
+  }, "\u041F\u043E\u043D\u044F\u0442\u043D\u043E"))) : /*#__PURE__*/React.createElement("div", {
+    className: "ev-form"
+  }, /*#__PURE__*/React.createElement(EvEventFields, {
+    v: v,
+    set: setV
+  }), err && /*#__PURE__*/React.createElement("div", {
+    className: "ev-err",
+    role: "alert"
+  }, err), /*#__PURE__*/React.createElement("div", {
+    className: "ev-form-b"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "ev-form-sp"
+  }), /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "btn btn-ghost",
+    onClick: close
+  }, "\u041E\u0442\u043C\u0435\u043D\u0430"), /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "btn btn-primary",
+    disabled: busy || !evNewOk(v),
+    onClick: () => send(close)
+  }, "\u0414\u043E\u0431\u0430\u0432\u0438\u0442\u044C \u0432 \u0430\u043D\u043E\u043D\u0441\u044B"))));
+}
+
+// «Поделиться итогами»: файл → мероприятие → кто был → о чём итоги → опубликовать.
+// Руками заполняется немногое: мероприятие находится по тексту файла, аннотацию набрасывает модель.
+function EvShare({
+  pick,
+  canFront,
+  meName,
+  onClose,
+  onSaved
+}) {
+  const [st, setSt] = useState(null); // принятый файл: {token,filename,pages,links,title,event,draft}
+  const [up, setUp] = useState(null); // идёт загрузка: {name,pct}
+  const [err, setErr] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [drag, setDrag] = useState(false);
+  const [title, setTitle] = useState("");
+  const [ann, setAnn] = useState("");
+  const [hl, setHl] = useState("");
+  const [drafted, setDrafted] = useState(false);
+  const [ev, setEv] = useState(null); // выбранное мероприятие
+  const [evQ, setEvQ] = useState("");
+  const [isNew, setIsNew] = useState(false);
+  const [nv, setNv] = useState(EV_NEW);
+  const [authors, setAuthors] = useState([]); // соавторы: [{username,display_name}]
+  const [users, setUsers] = useState(null);
+  const [uq, setUq] = useState("");
+  const [front, setFront] = useState(!!canFront);
+  const inp = useRef(null);
+  useEffect(() => {
+    apiFetch("/api/users").then(r => setUsers(r && r.users || [])).catch(() => setUsers([]));
+  }, []);
+  const take = async f => {
+    if (!f) return;
+    const bad = evPdfBad(f);
+    if (bad) {
+      setErr(bad);
+      return;
+    }
+    setErr(null);
+    setUp({
+      name: f.name,
+      pct: 0
+    });
+    try {
+      const r = await evUpload("/api/events/upload", f, pct => setUp({
+        name: f.name,
+        pct
+      }));
+      setSt(r);
+      setTitle(r.title || "");
+      if (r.event) {
+        setEv(r.event);
+        setIsNew(false);
+      }
+      const dr = r.draft || {};
+      if (dr.annotation) {
+        setAnn(dr.annotation);
+        setHl((dr.highlights || []).join("\n"));
+        setDrafted(true);
+      }
+      evTrk("event_doc_staged", {
+        pages: r.pages,
+        found: !!r.event,
+        draft: !!dr.annotation
+      });
+    } catch (e) {
+      setErr(String(e && e.message || e));
+    } finally {
+      setUp(null);
+    }
+  };
+  const publish = async close => {
+    setBusy(true);
+    setErr(null);
+    try {
+      const r = await evReq("POST", "/api/events/doc", JSON.stringify({
+        token: st.token,
+        title,
+        annotation: ann,
+        highlights: hl.split("\n"),
+        authors: authors.map(a => a.username),
+        front: !!(canFront && front),
+        ...(isNew ? {
+          new_event: evNewBody(nv)
+        } : {
+          event_id: ev.id
+        })
+      }));
+      evTrk("event_doc_add", {
+        doc: r.doc_id
+      });
+      onSaved(r);
+      close();
+    } catch (e) {
+      setErr(String(e && e.message || e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const q = evQ.trim().toLowerCase();
+  const evList = (pick || []).filter(e => !q || (e.title + " " + e.organizer).toLowerCase().includes(q)).slice(0, 6);
+  const uqL = uq.trim().toLowerCase();
+  const uList = uqL.length < 2 ? [] : (users || []).filter(u => (u.display_name || "").toLowerCase().includes(uqL) && !authors.some(a => a.username === u.username)).slice(0, 6);
+  const ready = !!st && !!title.trim() && (isNew ? evNewOk(nv) : !!ev) && !busy && !up;
+  return /*#__PURE__*/React.createElement(RvModal, {
+    onClose: onClose,
+    title: "\u041F\u043E\u0434\u0435\u043B\u0438\u0442\u044C\u0441\u044F \u0438\u0442\u043E\u0433\u0430\u043C\u0438 \u043C\u0435\u0440\u043E\u043F\u0440\u0438\u044F\u0442\u0438\u044F",
+    sub: "\u0416\u0443\u0440\u043D\u0430\u043B \u0438\u043B\u0438 \u043E\u0442\u0447\u0451\u0442 \u043F\u043E\u044F\u0432\u0438\u0442\u0441\u044F \u0432 \u0440\u0430\u0437\u0434\u0435\u043B\u0435 \xAB\u041D\u043E\u0432\u043E\u0441\u0442\u043D\u044B\u0435 \u043E\u0431\u0437\u043E\u0440\u044B\xBB \u2014 \u0435\u0433\u043E \u0443\u0432\u0438\u0434\u044F\u0442 \u0432\u0441\u0435 \u043A\u043E\u043B\u043B\u0435\u0433\u0438"
+  }, close => /*#__PURE__*/React.createElement("div", {
+    className: "ev-form"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "ev-f"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "ev-lbl"
+  }, "\u0424\u0430\u0439\u043B"), st && !up ? /*#__PURE__*/React.createElement("div", {
+    className: "ev-file"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "ev-file-n"
+  }, /*#__PURE__*/React.createElement("b", null, st.filename), /*#__PURE__*/React.createElement("span", null, evPages(st.pages), st.links ? ` · ${st.links} ${plural(st.links, "ссылка", "ссылки", "ссылок")} со страниц` : "", " \xB7 \u043F\u0440\u043E\u0447\u0438\u0442\u0430\u043D")), /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "btn btn-ghost btn-sm",
+    disabled: busy,
+    onClick: () => inp.current && inp.current.click()
+  }, "\u0414\u0440\u0443\u0433\u043E\u0439 \u0444\u0430\u0439\u043B")) : /*#__PURE__*/React.createElement("div", {
+    className: "ev-drop" + (drag ? " over" : "") + (up ? " busy" : ""),
+    onDragOver: e => {
+      e.preventDefault();
+      setDrag(true);
+    },
+    onDragLeave: () => setDrag(false),
+    onDrop: e => {
+      e.preventDefault();
+      setDrag(false);
+      if (!up) take(e.dataTransfer.files && e.dataTransfer.files[0]);
+    }
+  }, up ? /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("b", null, up.name), /*#__PURE__*/React.createElement("span", {
+    role: "status"
+  }, up.pct < 100 ? `Загружаю… ${up.pct}%` : "Читаю файл и готовлю набросок аннотации…")) : /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("b", null, "\u041F\u0435\u0440\u0435\u0442\u0430\u0449\u0438\u0442\u0435 \u0441\u044E\u0434\u0430 PDF"), /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "btn btn-ghost btn-sm",
+    onClick: () => inp.current && inp.current.click()
+  }, "\u0412\u044B\u0431\u0440\u0430\u0442\u044C \u0444\u0430\u0439\u043B"))), /*#__PURE__*/React.createElement("input", {
+    ref: inp,
+    type: "file",
+    accept: "application/pdf,.pdf",
+    hidden: true,
+    onChange: e => {
+      const f = e.target.files && e.target.files[0];
+      e.target.value = "";
+      take(f);
+    }
+  }), /*#__PURE__*/React.createElement("div", {
+    className: "ev-hint"
+  }, "PDF \u0434\u043E 20 \u041C\u0411 \u2014 \u0431\u0443\u0434\u0435\u0442 \u0447\u0438\u0442\u0430\u0442\u044C\u0441\u044F \u043F\u0440\u044F\u043C\u043E \u0432 AuditLens, \u043F\u043E \u0441\u0442\u0440\u0430\u043D\u0438\u0446\u0430\u043C. Word \u0438 PowerPoint \u0441\u043E\u0445\u0440\u0430\u043D\u0438\u0442\u0435 \u0432 PDF. \u0414\u043E\u043A\u0443\u043C\u0435\u043D\u0442\u044B \u0441 \u043F\u043E\u043C\u0435\u0442\u043A\u043E\u0439 \u043E\u0433\u0440\u0430\u043D\u0438\u0447\u0435\u043D\u043D\u043E\u0433\u043E \u0434\u043E\u0441\u0442\u0443\u043F\u0430 \u0438 \u0434\u0430\u043D\u043D\u044B\u043C\u0438 \u043A\u043B\u0438\u0435\u043D\u0442\u043E\u0432 \u043D\u0435 \u0437\u0430\u0433\u0440\u0443\u0436\u0430\u0439\u0442\u0435.")), st && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
+    className: "ev-f"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "ev-lbl"
+  }, "\u041C\u0435\u0440\u043E\u043F\u0440\u0438\u044F\u0442\u0438\u0435", ev && !isNew && st.event && ev.id === st.event.id && /*#__PURE__*/React.createElement("small", null, "\u043D\u0430\u0448\u043B\u0438 \u043F\u043E \u0442\u0435\u043A\u0441\u0442\u0443 \u0444\u0430\u0439\u043B\u0430")), isNew ? /*#__PURE__*/React.createElement("div", {
+    className: "ev-newev"
+  }, /*#__PURE__*/React.createElement(EvEventFields, {
+    v: nv,
+    set: setNv
+  }), /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "ev-lnk",
+    onClick: () => setIsNew(false)
+  }, "\u0412\u044B\u0431\u0440\u0430\u0442\u044C \u0438\u0437 \u0441\u043F\u0438\u0441\u043A\u0430")) : ev ? /*#__PURE__*/React.createElement("div", {
+    className: "ev-pick"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "ck",
+    "aria-hidden": "true"
+  }, /*#__PURE__*/React.createElement(Ic.check, null)), /*#__PURE__*/React.createElement("div", {
+    className: "ev-file-n"
+  }, /*#__PURE__*/React.createElement("b", null, ev.title), /*#__PURE__*/React.createElement("span", null, [evDate(ev) + " " + evSpan(ev).y, ev.organizer, ev.place].filter(Boolean).join(" · "))), /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "btn btn-ghost btn-sm",
+    onClick: () => setEv(null)
+  }, "\u0414\u0440\u0443\u0433\u043E\u0435")) : /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("input", {
+    className: "ev-inp",
+    value: evQ,
+    onChange: e => setEvQ(e.target.value),
+    placeholder: "\u041D\u0430\u0447\u043D\u0438\u0442\u0435 \u0432\u0432\u043E\u0434\u0438\u0442\u044C \u043D\u0430\u0437\u0432\u0430\u043D\u0438\u0435 \u2014 \u043F\u043E\u043A\u0430\u0436\u0435\u043C \u043F\u0440\u043E\u0448\u0435\u0434\u0448\u0438\u0435 \u043C\u0435\u0440\u043E\u043F\u0440\u0438\u044F\u0442\u0438\u044F",
+    autoFocus: true
+  }), /*#__PURE__*/React.createElement("div", {
+    className: "ev-sug"
+  }, evList.map(e => /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    key: e.id,
+    onClick: () => {
+      setEv(e);
+      setEvQ("");
+    }
+  }, /*#__PURE__*/React.createElement("b", null, e.title), /*#__PURE__*/React.createElement("span", null, [evDate(e) + " " + evSpan(e).y, e.organizer].filter(Boolean).join(" · ")))), !evList.length && /*#__PURE__*/React.createElement("span", {
+    className: "ev-hint"
+  }, "\u0412 \u0441\u043F\u0438\u0441\u043A\u0435 \u0442\u0430\u043A\u043E\u0433\u043E \u043D\u0435\u0442.")), /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "ev-lnk",
+    onClick: () => {
+      setIsNew(true);
+      setNv({
+        ...EV_NEW,
+        title: evQ
+      });
+    }
+  }, "\u041C\u0435\u0440\u043E\u043F\u0440\u0438\u044F\u0442\u0438\u044F \u043D\u0435\u0442 \u0432 \u0441\u043F\u0438\u0441\u043A\u0435 \u2014 \u0434\u043E\u0431\u0430\u0432\u0438\u0442\u044C"))), /*#__PURE__*/React.createElement("div", {
+    className: "ev-f"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "ev-lbl"
+  }, "\u041A\u0442\u043E \u0431\u044B\u043B \u043D\u0430 \u043C\u0435\u0440\u043E\u043F\u0440\u0438\u044F\u0442\u0438\u0438", /*#__PURE__*/React.createElement("small", null, "\u0432\u0441\u0435 \u043E\u043D\u0438 \u0441\u0442\u0430\u043D\u0443\u0442 \u0430\u0432\u0442\u043E\u0440\u0430\u043C\u0438 \u0438 \u0441\u043C\u043E\u0433\u0443\u0442 \u043F\u0440\u0430\u0432\u0438\u0442\u044C")), /*#__PURE__*/React.createElement("div", {
+    className: "ev-chips"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "ev-chip me"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "ev-av"
+  }, initials(meName)), meName || "Вы", " \xB7 \u0432\u044B"), authors.map(a => /*#__PURE__*/React.createElement("span", {
+    key: a.username,
+    className: "ev-chip"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "ev-av"
+  }, initials(a.display_name)), a.display_name, /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    "aria-label": `Убрать: ${a.display_name}`,
+    onClick: () => setAuthors(x => x.filter(y => y.username !== a.username))
+  }, "\xD7"))), /*#__PURE__*/React.createElement("span", {
+    className: "ev-add"
+  }, /*#__PURE__*/React.createElement("input", {
+    className: "ev-inp",
+    value: uq,
+    onChange: e => setUq(e.target.value),
+    placeholder: "\u0414\u043E\u0431\u0430\u0432\u0438\u0442\u044C \u043A\u043E\u043B\u043B\u0435\u0433\u0443 \u043F\u043E \u0438\u043C\u0435\u043D\u0438"
+  }), uList.length > 0 && /*#__PURE__*/React.createElement("div", {
+    className: "ev-sug pop"
+  }, uList.map(u => /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    key: u.username,
+    onClick: () => {
+      setAuthors(x => [...x, u]);
+      setUq("");
+    }
+  }, /*#__PURE__*/React.createElement("b", null, u.display_name)))), uqL.length >= 2 && users && !uList.length && /*#__PURE__*/React.createElement("div", {
+    className: "ev-sug pop"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "ev-hint"
+  }, "\u0422\u0430\u043A\u043E\u0433\u043E \u043A\u043E\u043B\u043B\u0435\u0433\u0438 \u0432 AuditLens \u043D\u0435\u0442."))))), /*#__PURE__*/React.createElement("label", {
+    className: "ev-f"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "ev-lbl"
+  }, "\u041D\u0430\u0437\u0432\u0430\u043D\u0438\u0435"), /*#__PURE__*/React.createElement("input", {
+    className: "ev-inp",
+    value: title,
+    maxLength: 300,
+    onChange: e => setTitle(e.target.value)
+  })), /*#__PURE__*/React.createElement("div", {
+    className: "ev-f"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "ev-lbl"
+  }, "\u041E \u0447\u0451\u043C \u0438\u0442\u043E\u0433\u0438", /*#__PURE__*/React.createElement("small", null, "\u0434\u0432\u0430-\u0442\u0440\u0438 \u043F\u0440\u0435\u0434\u043B\u043E\u0436\u0435\u043D\u0438\u044F \u2014 \u0434\u043B\u044F \u043A\u0430\u0440\u0442\u043E\u0447\u043A\u0438 \u0438 \u043F\u0438\u0441\u044C\u043C\u0430")), drafted && /*#__PURE__*/React.createElement("div", {
+    className: "ev-draft"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "ev-aib"
+  }, "\u0418\u0418"), "\u041D\u0430\u0431\u0440\u043E\u0441\u043E\u043A \u0441\u0434\u0435\u043B\u0430\u043D \u043F\u043E \u0442\u0435\u043A\u0441\u0442\u0443 \u0444\u0430\u0439\u043B\u0430. \u041F\u043E\u043F\u0440\u0430\u0432\u044C\u0442\u0435: \u043F\u043E\u0434 \u0432\u0430\u0448\u0438\u043C \u0438\u043C\u0435\u043D\u0435\u043C \u0432\u044B\u0439\u0434\u0435\u0442 \u0442\u043E, \u0447\u0442\u043E \u0432\u044B \u043E\u0441\u0442\u0430\u0432\u0438\u0442\u0435."), /*#__PURE__*/React.createElement("textarea", {
+    className: "ev-ta",
+    "aria-label": "\u041E \u0447\u0451\u043C \u0438\u0442\u043E\u0433\u0438",
+    value: ann,
+    maxLength: 1200,
+    rows: 4,
+    onChange: e => setAnn(e.target.value)
+  })), /*#__PURE__*/React.createElement("label", {
+    className: "ev-f"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "ev-lbl"
+  }, "\u0413\u043B\u0430\u0432\u043D\u043E\u0435", /*#__PURE__*/React.createElement("small", null, "\u043F\u043E \u043F\u0443\u043D\u043A\u0442\u0443 \u043D\u0430 \u0441\u0442\u0440\u043E\u043A\u0443, \u0434\u043E \u0448\u0435\u0441\u0442\u0438")), /*#__PURE__*/React.createElement("textarea", {
+    className: "ev-ta ev-ta-s",
+    value: hl,
+    rows: 3,
+    onChange: e => setHl(e.target.value)
+  })), canFront ? /*#__PURE__*/React.createElement("label", {
+    className: "ev-check"
+  }, /*#__PURE__*/React.createElement("input", {
+    type: "checkbox",
+    checked: front,
+    onChange: e => setFront(e.target.checked)
+  }), /*#__PURE__*/React.createElement("span", null, "\u041F\u043E\u043A\u0430\u0437\u0430\u0442\u044C \u043D\u0430 \u0433\u043B\u0430\u0432\u043D\u043E\u0439 \u0441\u0442\u0440\u0430\u043D\u0438\u0446\u0435 \u0438 \u0441\u043E\u043E\u0431\u0449\u0438\u0442\u044C \u043A\u043E\u043B\u043B\u0435\u0433\u0430\u043C", /*#__PURE__*/React.createElement("small", null, "\u043F\u043B\u0430\u0448\u043A\u0430 \u0438 \u043B\u0435\u043D\u0442\u0430 \xAB\u041D\u043E\u0432\u043E\u0441\u0442\u043D\u044B\u0445 \u043E\u0431\u0437\u043E\u0440\u043E\u0432\xBB \u043D\u0430 7 \u0434\u043D\u0435\u0439, \u0443\u0432\u0435\u0434\u043E\u043C\u043B\u0435\u043D\u0438\u0435 \u0432 \u043A\u043E\u043B\u043E\u043A\u043E\u043B\u044C\u0447\u0438\u043A, \u0431\u043B\u043E\u043A \u0432 \u043F\u0438\u0441\u044C\u043C\u0435 \xAB\u0412\u044B\u043F\u0443\u0441\u043A \u0434\u043D\u044F\xBB"))) : /*#__PURE__*/React.createElement("div", {
+    className: "ev-hint"
+  }, "\u0412 \u0440\u0430\u0437\u0434\u0435\u043B\u0435 \xAB\u041C\u0435\u0440\u043E\u043F\u0440\u0438\u044F\u0442\u0438\u044F\xBB \u0438\u0442\u043E\u0433\u0438 \u043F\u043E\u044F\u0432\u044F\u0442\u0441\u044F \u0441\u0440\u0430\u0437\u0443. \u041D\u0430 \u0433\u043B\u0430\u0432\u043D\u043E\u0439 \u0441\u0442\u0440\u0430\u043D\u0438\u0446\u0435 \u0438 \u0432 \u0440\u0430\u0441\u0441\u044B\u043B\u043A\u0435 \u2014 \u043F\u043E\u0441\u043B\u0435 \u043F\u043E\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0435\u043D\u0438\u044F \u0432\u043B\u0430\u0434\u0435\u043B\u044C\u0446\u0430 \u0441\u0435\u0440\u0432\u0438\u0441\u0430.")), err && /*#__PURE__*/React.createElement("div", {
+    className: "ev-err",
+    role: "alert"
+  }, err), /*#__PURE__*/React.createElement("div", {
+    className: "ev-form-b"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "ev-hint ev-form-sp"
+  }, st ? "Изменить текст, заменить файл или снять с публикации можно в любой момент." : ""), /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "btn btn-ghost",
+    onClick: close
+  }, "\u041E\u0442\u043C\u0435\u043D\u0430"), /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "btn btn-primary",
+    disabled: !ready,
+    onClick: () => publish(close)
+  }, "\u041E\u043F\u0443\u0431\u043B\u0438\u043A\u043E\u0432\u0430\u0442\u044C"))));
+}
 function EventsPage({
   params
 }) {
@@ -6903,6 +7387,9 @@ function EventsPage({
   const [err, setErr] = useState(null);
   const [all, setAll] = useState(false);
   const [edit, setEdit] = useState(null); // итоги, которые правит автор
+  const [share, setShare] = useState(false); // окно «Поделиться итогами»
+  const [propose, setPropose] = useState(false); // окно «Предложить мероприятие»
+  const me = useMe();
   // раздел остаётся смонтированным, когда скрыт (params приходит пустым) — помним последний адрес
   const last = useRef({});
   if (params) last.current = params;
@@ -6958,7 +7445,16 @@ function EventsPage({
   })), /*#__PURE__*/React.createElement(PageHead, {
     eyebrow: "\u041D\u043E\u0432\u043E\u0441\u0442\u043D\u044B\u0435 \u043E\u0431\u0437\u043E\u0440\u044B",
     title: "\u041C\u0435\u0440\u043E\u043F\u0440\u0438\u044F\u0442\u0438\u044F",
-    meta: "\u041E\u0442\u0440\u0430\u0441\u043B\u0435\u0432\u044B\u0435 \u043A\u043E\u043D\u0444\u0435\u0440\u0435\u043D\u0446\u0438\u0438, \u0444\u043E\u0440\u0443\u043C\u044B \u0438 \u0432\u0435\u0431\u0438\u043D\u0430\u0440\u044B: \u0447\u0442\u043E \u0432\u043F\u0435\u0440\u0435\u0434\u0438 \u0438 \u0447\u0442\u043E \u0440\u0430\u0441\u0441\u043A\u0430\u0437\u0430\u043B\u0438 \u043A\u043E\u043B\u043B\u0435\u0433\u0438, \u043A\u043E\u0442\u043E\u0440\u044B\u0435 \u0442\u0430\u043C \u0431\u044B\u043B\u0438."
+    meta: "\u041E\u0442\u0440\u0430\u0441\u043B\u0435\u0432\u044B\u0435 \u043A\u043E\u043D\u0444\u0435\u0440\u0435\u043D\u0446\u0438\u0438, \u0444\u043E\u0440\u0443\u043C\u044B \u0438 \u0432\u0435\u0431\u0438\u043D\u0430\u0440\u044B: \u0447\u0442\u043E \u0432\u043F\u0435\u0440\u0435\u0434\u0438 \u0438 \u0447\u0442\u043E \u0440\u0430\u0441\u0441\u043A\u0430\u0437\u0430\u043B\u0438 \u043A\u043E\u043B\u043B\u0435\u0433\u0438, \u043A\u043E\u0442\u043E\u0440\u044B\u0435 \u0442\u0430\u043C \u0431\u044B\u043B\u0438.",
+    actions: /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("button", {
+      type: "button",
+      className: "btn btn-ghost",
+      onClick: () => setPropose(true)
+    }, "\u041F\u0440\u0435\u0434\u043B\u043E\u0436\u0438\u0442\u044C \u043C\u0435\u0440\u043E\u043F\u0440\u0438\u044F\u0442\u0438\u0435"), /*#__PURE__*/React.createElement("button", {
+      type: "button",
+      className: "btn btn-primary",
+      onClick: () => setShare(true)
+    }, "\u041F\u043E\u0434\u0435\u043B\u0438\u0442\u044C\u0441\u044F \u0438\u0442\u043E\u0433\u0430\u043C\u0438"))
   }), /*#__PURE__*/React.createElement("div", {
     className: "ev-bar"
   }, /*#__PURE__*/React.createElement("div", {
@@ -7058,7 +7554,11 @@ function EventsPage({
     "data-tip": "\u0421\u0430\u0439\u0442 \u0441\u0435\u0433\u043E\u0434\u043D\u044F \u043D\u0435 \u043E\u0442\u043A\u0440\u044B\u043B\u0441\u044F \u2014 \u043F\u043E\u043A\u0430\u0437\u0430\u043D\u043E \u0442\u043E, \u0447\u0442\u043E \u0441\u043E\u0431\u0440\u0430\u043D\u043E \u0440\u0430\u043D\u044C\u0448\u0435"
   }, "\u043D\u0435 \u043E\u0442\u043A\u0440\u044B\u043B\u0441\u044F", s.ok_at ? ` · данные от ${fmtDateMsk(s.ok_at)}` : "")))), /*#__PURE__*/React.createElement("p", {
     className: "ev-card-n"
-  }, "\u041D\u0435\u0442 \u043D\u0443\u0436\u043D\u043E\u0433\u043E \u043C\u0435\u0440\u043E\u043F\u0440\u0438\u044F\u0442\u0438\u044F \u0438\u043B\u0438 \u0445\u043E\u0442\u0438\u0442\u0435 \u043F\u043E\u0434\u0435\u043B\u0438\u0442\u044C\u0441\u044F \u0438\u0442\u043E\u0433\u0430\u043C\u0438? \u041D\u0430\u043F\u0438\u0448\u0438\u0442\u0435 \u0432 \xAB\u041E\u0431\u0440\u0430\u0442\u043D\u0443\u044E \u0441\u0432\u044F\u0437\u044C\xBB \u0432\u043D\u0438\u0437\u0443 \u043C\u0435\u043D\u044E \u2014 \u0434\u043E\u0431\u0430\u0432\u0438\u043C.")))) : /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("section", {
+  }, "\u041D\u0435\u0442 \u043D\u0443\u0436\u043D\u043E\u0433\u043E \u043C\u0435\u0440\u043E\u043F\u0440\u0438\u044F\u0442\u0438\u044F? ", /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "ev-lnk",
+    onClick: () => setPropose(true)
+  }, "\u041F\u0440\u0435\u0434\u043B\u043E\u0436\u0438\u0442\u044C"))))) : /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("section", {
     className: "ev-sec"
   }, /*#__PURE__*/React.createElement("div", {
     className: "ev-sec-h"
@@ -7070,10 +7570,11 @@ function EventsPage({
     key: d.id + ":" + d.v,
     d: d,
     onEdit: setEdit,
-    onChanged: load
+    onChanged: load,
+    canFront: !!data.can_front
   })) : /*#__PURE__*/React.createElement(EmptyState, {
     title: "\u0418\u0442\u043E\u0433\u043E\u0432 \u043F\u043E\u043A\u0430 \u043D\u0435\u0442",
-    text: "\u0417\u0434\u0435\u0441\u044C \u043F\u043E\u044F\u0432\u044F\u0442\u0441\u044F \u0436\u0443\u0440\u043D\u0430\u043B\u044B \u0438 \u043E\u0442\u0447\u0451\u0442\u044B \u043A\u043E\u043B\u043B\u0435\u0433 \u043E \u043C\u0435\u0440\u043E\u043F\u0440\u0438\u044F\u0442\u0438\u044F\u0445, \u043D\u0430 \u043A\u043E\u0442\u043E\u0440\u044B\u0445 \u043E\u043D\u0438 \u0431\u044B\u043B\u0438."
+    text: "\u0417\u0434\u0435\u0441\u044C \u043F\u043E\u044F\u0432\u044F\u0442\u0441\u044F \u0436\u0443\u0440\u043D\u0430\u043B\u044B \u0438 \u043E\u0442\u0447\u0451\u0442\u044B \u043A\u043E\u043B\u043B\u0435\u0433 \u043E \u043C\u0435\u0440\u043E\u043F\u0440\u0438\u044F\u0442\u0438\u044F\u0445, \u043D\u0430 \u043A\u043E\u0442\u043E\u0440\u044B\u0445 \u043E\u043D\u0438 \u0431\u044B\u043B\u0438. \u0411\u044B\u043B\u0438 \u043D\u0430 \u043C\u0435\u0440\u043E\u043F\u0440\u0438\u044F\u0442\u0438\u0438 \u2014 \u043D\u0430\u0436\u043C\u0438\u0442\u0435 \xAB\u041F\u043E\u0434\u0435\u043B\u0438\u0442\u044C\u0441\u044F \u0438\u0442\u043E\u0433\u0430\u043C\u0438\xBB."
   })), past.length > 0 && /*#__PURE__*/React.createElement("section", {
     className: "ev-sec ev-past"
   }, /*#__PURE__*/React.createElement("div", {
@@ -7082,7 +7583,11 @@ function EventsPage({
     className: "eyebrow"
   }, "\u041F\u0440\u043E\u0448\u043B\u0438 \u043D\u0435\u0434\u0430\u0432\u043D\u043E"), /*#__PURE__*/React.createElement("span", {
     className: "who"
-  }, "\u0438\u0442\u043E\u0433\u043E\u0432 \u043E\u0442 \u043A\u043E\u043B\u043B\u0435\u0433 \u043F\u043E\u043A\u0430 \u043D\u0435\u0442 \u2014 \u0435\u0441\u043B\u0438 \u0432\u044B \u0442\u0430\u043C \u0431\u044B\u043B\u0438, \u0440\u0430\u0441\u0441\u043A\u0430\u0436\u0438\u0442\u0435 \u0447\u0435\u0440\u0435\u0437 \xAB\u041E\u0431\u0440\u0430\u0442\u043D\u0443\u044E \u0441\u0432\u044F\u0437\u044C\xBB")), /*#__PURE__*/React.createElement("div", {
+  }, "\u0438\u0442\u043E\u0433\u043E\u0432 \u043E\u0442 \u043A\u043E\u043B\u043B\u0435\u0433 \u043F\u043E\u043A\u0430 \u043D\u0435\u0442 \u2014 \u0435\u0441\u043B\u0438 \u0432\u044B \u0442\u0430\u043C \u0431\u044B\u043B\u0438, ", /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "ev-lnk",
+    onClick: () => setShare(true)
+  }, "\u043F\u043E\u0434\u0435\u043B\u0438\u0442\u0435\u0441\u044C"))), /*#__PURE__*/React.createElement("div", {
     className: "surface ev-list"
   }, past.slice(0, 12).map(e => /*#__PURE__*/React.createElement(EvRow, {
     key: e.id,
@@ -7103,6 +7608,24 @@ function EventsPage({
     key: edit.id,
     d: edit,
     onClose: () => setEdit(null),
+    onSaved: load
+  })), share && /*#__PURE__*/React.createElement(OverlayBoundary, {
+    name: "event-share",
+    onClose: () => setShare(false)
+  }, /*#__PURE__*/React.createElement(EvShare, {
+    pick: data.pick,
+    canFront: !!data.can_front,
+    meName: me && me.name,
+    onClose: () => setShare(false),
+    onSaved: () => {
+      load();
+      location.hash = "#events?tab=results";
+    }
+  })), propose && /*#__PURE__*/React.createElement(OverlayBoundary, {
+    name: "event-propose",
+    onClose: () => setPropose(false)
+  }, /*#__PURE__*/React.createElement(EvPropose, {
+    onClose: () => setPropose(false),
     onSaved: load
   })));
 }

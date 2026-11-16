@@ -166,3 +166,19 @@ def test_file_arrives_in_parts():
             E.put_part(*bad)
     with pytest.raises(E.DocError):                       # не PDF — понятный отказ, а не сбой разбора
         E.read_pdf(b"hello world")
+
+
+def test_pending_notice_and_new_event_fields():
+    """Владельцу — отдельная формулировка: итоги коллеги ждут показа на главной."""
+    assert notices.title_of("event_doc", {"title": "Итоги форума", "pending": True}) \
+        == "Новые итоги мероприятия ждут показа на главной: «Итоги форума»"
+    import pytest
+
+    from bank_audit.web import events as E
+    # проверки полей мероприятия срабатывают до обращения к базе
+    for bad in ({"title": "Ф", "starts_on": date(2026, 12, 1)},
+                {"title": "Форум «Пример»", "starts_on": date(2026, 12, 5), "ends_on": date(2026, 12, 1)},
+                {"title": "Форум «Пример»", "starts_on": date(2019, 1, 1)},
+                {"title": "Форум «Пример»", "starts_on": date(2026, 12, 1), "url": "ftp://x"}):
+        with pytest.raises(E.DocError):
+            E.add_event(added_by="u", **bad)

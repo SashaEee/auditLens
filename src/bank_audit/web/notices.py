@@ -182,6 +182,8 @@ def title_of(kind: str, ref: dict, count: int = 1) -> str:
         head = "новый способ действия" if ref.get("status") == "new" else "растёт способ действия"
         return f"Аудит сети ВСП — {head}: «{_q(ref.get('name'))}»" + (f" ({_q(ref['accent'])})" if ref.get("accent") else "")
     if kind == "event_doc":
+        if ref.get("pending"):          # владельцу: решить, показывать ли на главной
+            return f"Новые итоги мероприятия ждут показа на главной: «{_q(ref.get('title'))}»"
         return f"Итоги от коллег: «{_q(ref.get('title'))}»"
     return _q(ref.get("title")) or "Новое событие"
 
