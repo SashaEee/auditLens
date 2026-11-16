@@ -601,6 +601,35 @@ _DOC_COLS = """d.doc_id, d.event_id, d.kind, d.title, d.annotation, d.highlights
                d.sha256, d.published_at, d.front_until"""
 
 
+_STATS: dict = {"at": -1e9, "v": {}}
+
+
+def doc_stats() -> dict[int, dict]:
+    """Сколько человек открыли и скачали каждый документ — по людям, не по нажатиям.
+    Считаем по журналу интерфейса (события event_doc_open / event_doc_download); минуту держим в памяти."""
+    import time
+    now = time.monotonic()
+    if now - _STATS["at"] < 60:
+        return _STATS["v"]
+    out: dict[int, dict] = {}
+    try:
+        since = _one("SELECT min(created_at) AS t FROM industry_event_doc")
+        if since and since["t"]:
+            for r in _rows("""SELECT payload->>'doc' AS doc, payload->>'action' AS action,
+                                     count(DISTINCT username) AS n
+                                FROM usage_event
+                               WHERE kind = 'ui' AND page = 'events' AND created_at >= :t
+                                 AND payload->>'action' IN ('event_doc_open', 'event_doc_download')
+                                 AND payload->>'doc' ~ '^[0-9]+$'
+                               GROUP BY 1, 2""", {"t": since["t"]}):
+                key = "opened" if r["action"] == "event_doc_open" else "downloaded"
+                out.setdefault(int(r["doc"]), {"opened": 0, "downloaded": 0})[key] = int(r["n"])
+    except Exception:  # noqa: BLE001 — счётчик не должен ронять страницу
+        log.warning("[events] счётчик открытий не посчитан", exc_info=True)
+    _STATS.update(at=now, v=out)
+    return out
+
+
 def listing(username: str = "", admin: bool = False) -> dict:
     """Всё для страницы «Мероприятия»: анонсы, итоги от коллег, недавно прошедшие, состояние сайтов.
     Снятые с публикации итоги видят только их авторы и владелец сервиса — чтобы вернуть."""
@@ -613,7 +642,7 @@ def listing(username: str = "", admin: bool = False) -> dict:
     with_doc = {r["event_id"]: r for r in (_rows(_EV_SQL + " AND e.event_id = ANY(:ids)", {"ids": ev_ids})
                                            if ev_ids else [])}
     ppl = _people(ev_ids)
-    out_docs = []
+    out_docs, stats = [], doc_stats()
     for d in docs:
         if d["event_id"] not in with_doc:
             continue
@@ -623,7 +652,8 @@ def listing(username: str = "", admin: bool = False) -> dict:
         if d["status"] != "published" and not mine:
             continue
         out_docs.append({**_doc(d, people), "event": _ev(with_doc[d["event_id"]]), "can_edit": mine,
-                         "withdrawn": d["status"] != "published"})
+                         "withdrawn": d["status"] != "published",
+                         **(stats.get(d["doc_id"]) or {"opened": 0, "downloaded": 0})})
     # событие со снятыми итогами для остальных — обычное «прошло недавно»
     with_pub = {d["event_id"] for d in docs if d["status"] == "published"}
     st = _setting("events_collect")

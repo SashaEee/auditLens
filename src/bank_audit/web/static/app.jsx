@@ -3034,6 +3034,9 @@ function EvJournal({d,onEdit,onChanged,canFront}){
         {d.can_edit&&d.withdrawn&&<button type="button" className="btn btn-ghost" onClick={restore}>Вернуть в публикацию</button>}
         {d.can_edit&&<button type="button" className="btn btn-ghost" onClick={()=>onEdit&&onEdit(d)}
           data-tip="Поправить текст, заменить файл или снять с публикации — доступно авторам">Править</button>}
+        {/* сколько коллег открыли и скачали — по людям, не по нажатиям */}
+        {d.opened>0&&<span className="ev-stat" data-tip="Считаем людей, а не нажатия: один человек — один раз">
+          Открыли {d.opened} {plural(d.opened,"человек","человека","человек")}{d.downloaded>0?` · скачали ${d.downloaded}`:""}</span>}
       </div>
     </div>
   </article>;

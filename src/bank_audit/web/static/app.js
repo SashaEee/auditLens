@@ -1,4 +1,4 @@
-// Собрано из app.jsx (sha256 5461e7d4a86a582fd011fcdae56c5693d8e2a06b6e7e2f6ec8a0b9aacbb81aee): scripts/build_frontend.js. Правьте .jsx, не этот файл.
+// Собрано из app.jsx (sha256 0eec9d4296720855d0a0f8d0c011fd15ff0eafd0b1f4ceec11ed7c7b5b0ba04a): scripts/build_frontend.js. Правьте .jsx, не этот файл.
 function _extends() { return _extends = Object.assign ? Object.assign.bind() : function (n) { for (var e = 1; e < arguments.length; e++) { var t = arguments[e]; for (var r in t) ({}).hasOwnProperty.call(t, r) && (n[r] = t[r]); } return n; }, _extends.apply(null, arguments); }
 /* global React, ReactDOM */
 const {
@@ -6378,7 +6378,10 @@ function EvJournal({
     className: "btn btn-ghost",
     onClick: () => onEdit && onEdit(d),
     "data-tip": "\u041F\u043E\u043F\u0440\u0430\u0432\u0438\u0442\u044C \u0442\u0435\u043A\u0441\u0442, \u0437\u0430\u043C\u0435\u043D\u0438\u0442\u044C \u0444\u0430\u0439\u043B \u0438\u043B\u0438 \u0441\u043D\u044F\u0442\u044C \u0441 \u043F\u0443\u0431\u043B\u0438\u043A\u0430\u0446\u0438\u0438 \u2014 \u0434\u043E\u0441\u0442\u0443\u043F\u043D\u043E \u0430\u0432\u0442\u043E\u0440\u0430\u043C"
-  }, "\u041F\u0440\u0430\u0432\u0438\u0442\u044C"))));
+  }, "\u041F\u0440\u0430\u0432\u0438\u0442\u044C"), d.opened > 0 && /*#__PURE__*/React.createElement("span", {
+    className: "ev-stat",
+    "data-tip": "\u0421\u0447\u0438\u0442\u0430\u0435\u043C \u043B\u044E\u0434\u0435\u0439, \u0430 \u043D\u0435 \u043D\u0430\u0436\u0430\u0442\u0438\u044F: \u043E\u0434\u0438\u043D \u0447\u0435\u043B\u043E\u0432\u0435\u043A \u2014 \u043E\u0434\u0438\u043D \u0440\u0430\u0437"
+  }, "\u041E\u0442\u043A\u0440\u044B\u043B\u0438 ", d.opened, " ", plural(d.opened, "человек", "человека", "человек"), d.downloaded > 0 ? ` · скачали ${d.downloaded}` : ""))));
 }
 
 // Чтение журнала: страницы картинками во всю рабочую область, слева содержание,
