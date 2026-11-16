@@ -1,4 +1,4 @@
-// Собрано из app.jsx (sha256 6ca3132ea51e3c7405b97f67079e3936062df8fed34dcb141620daebae54826d): scripts/build_frontend.js. Правьте .jsx, не этот файл.
+// Собрано из app.jsx (sha256 4596840e1a378c733a26cd0460ea00260c2eabf1f860132082e7aaaa0e1f824d): scripts/build_frontend.js. Правьте .jsx, не этот файл.
 function _extends() { return _extends = Object.assign ? Object.assign.bind() : function (n) { for (var e = 1; e < arguments.length; e++) { var t = arguments[e]; for (var r in t) ({}).hasOwnProperty.call(t, r) && (n[r] = t[r]); } return n; }, _extends.apply(null, arguments); }
 /* global React, ReactDOM */
 const {
@@ -5952,7 +5952,10 @@ const evDt = s => {
     d
   };
 };
-// «17–18» и «ноября»; через границу месяца — «30.06–2.07»
+const EV_MON_S = ["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
+// «17–18» и «ноября». Через границу месяца — день начала с месяцем и отдельно «по 5 дек» (to),
+// строкой — «1 ноя – 5 дек» (txt). Прежнее «1.11–5.12» крупными цифрами не помещалось в колонку
+// даты и наезжало на название (прод, 16.11.2026).
 const evSpan = e => {
   const a = evDt(e.starts_on),
     b = evDt(e.ends_on);
@@ -5966,15 +5969,18 @@ const evSpan = e => {
     m: EV_MON[a.m - 1] || "",
     y: a.y
   };
+  const to = `${b.d} ${EV_MON_S[b.m - 1] || ""}`;
   return {
-    d: `${a.d}.${String(a.m).padStart(2, "0")}–${b.d}.${String(b.m).padStart(2, "0")}`,
-    m: "",
-    y: b.y
+    d: String(a.d),
+    m: EV_MON[a.m - 1] || "",
+    y: b.y,
+    to,
+    txt: `${a.d} ${EV_MON_S[a.m - 1] || ""} – ${to}`
   };
 };
 const evDate = e => {
   const s = evSpan(e);
-  return s.m ? `${s.d} ${s.m}` : s.d;
+  return s.txt || (s.m ? `${s.d} ${s.m}` : s.d);
 };
 const evDays = (iso, today) => Math.round((new Date(iso + "T12:00:00Z") - new Date(today + "T12:00:00Z")) / 864e5);
 // «сегодня», «завтра», «идёт сейчас» — только пока это правда: считаем от даты сервера (МСК)
@@ -6241,7 +6247,9 @@ function EvRow({
     className: "ev-d"
   }, s.d), /*#__PURE__*/React.createElement("div", {
     className: "ev-m"
-  }, s.m)), /*#__PURE__*/React.createElement("div", {
+  }, s.m), s.to && /*#__PURE__*/React.createElement("div", {
+    className: "ev-m ev-to"
+  }, "\u043F\u043E ", s.to)), /*#__PURE__*/React.createElement("div", {
     className: "ev-main"
   }, /*#__PURE__*/React.createElement("div", {
     className: "ev-t"

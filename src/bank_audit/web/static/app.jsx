@@ -2894,12 +2894,16 @@ function OvResearch({data}){
 const EV_MON=["января","февраля","марта","апреля","мая","июня","июля","августа","сентября","октября","ноября","декабря"];
 const EV_MON_N=["Январь","Февраль","Март","Апрель","Май","Июнь","Июль","Август","Сентябрь","Октябрь","Ноябрь","Декабрь"];
 const evDt=s=>{const[y,m,d]=String(s||"").slice(0,10).split("-").map(Number);return{y,m,d};};
-// «17–18» и «ноября»; через границу месяца — «30.06–2.07»
+const EV_MON_S=["янв","фев","мар","апр","мая","июн","июл","авг","сен","окт","ноя","дек"];
+// «17–18» и «ноября». Через границу месяца — день начала с месяцем и отдельно «по 5 дек» (to),
+// строкой — «1 ноя – 5 дек» (txt). Прежнее «1.11–5.12» крупными цифрами не помещалось в колонку
+// даты и наезжало на название (прод, 16.11.2026).
 const evSpan=(e)=>{const a=evDt(e.starts_on),b=evDt(e.ends_on);
   if(e.starts_on===e.ends_on)return{d:String(a.d),m:EV_MON[a.m-1]||"",y:a.y};
   if(a.m===b.m&&a.y===b.y)return{d:`${a.d}–${b.d}`,m:EV_MON[a.m-1]||"",y:a.y};
-  return{d:`${a.d}.${String(a.m).padStart(2,"0")}–${b.d}.${String(b.m).padStart(2,"0")}`,m:"",y:b.y};};
-const evDate=(e)=>{const s=evSpan(e);return s.m?`${s.d} ${s.m}`:s.d;};
+  const to=`${b.d} ${EV_MON_S[b.m-1]||""}`;
+  return{d:String(a.d),m:EV_MON[a.m-1]||"",y:b.y,to,txt:`${a.d} ${EV_MON_S[a.m-1]||""} – ${to}`};};
+const evDate=(e)=>{const s=evSpan(e);return s.txt||(s.m?`${s.d} ${s.m}`:s.d);};
 const evDays=(iso,today)=>Math.round((new Date(iso+"T12:00:00Z")-new Date(today+"T12:00:00Z"))/864e5);
 // «сегодня», «завтра», «идёт сейчас» — только пока это правда: считаем от даты сервера (МСК)
 const evSoon=(e,today)=>{ if(!today||!e.starts_on)return null;
@@ -2987,7 +2991,8 @@ function EvRow({e,today,past,onChanged}){
   return <a className={"ev-row"+(e.hidden?" hid":"")} href={`#events?e=${e.id}`}
       onClick={()=>evTrk("event_open",{event:e.id,from:past?"past":"upcoming"})}>
     {past?<span className="ev-pd">{evDate(e)}</span>
-      :<div className="ev-date"><div className="ev-d">{s.d}</div><div className="ev-m">{s.m}</div></div>}
+      :<div className="ev-date"><div className="ev-d">{s.d}</div><div className="ev-m">{s.m}</div>
+          {s.to&&<div className="ev-m ev-to">по {s.to}</div>}</div>}
     <div className="ev-main">
       <div className="ev-t">{e.title}{soon&&<span className="ev-tag soon">{soon}</span>}{e.hidden&&<span className="ev-tag warn">убрано из анонсов</span>}</div>
       <div className="ev-meta">{meta.map((x,i)=><React.Fragment key={i}><span>{x}</span><i>·</i></React.Fragment>)}
