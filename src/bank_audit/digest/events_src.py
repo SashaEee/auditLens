@@ -31,6 +31,16 @@ SITES: list[dict] = [
      "url": "https://bosfera.ru/bo/kalendar-meropriyatiy-finansovoy-otrasli", "parser": "bosfera_calendar"},
     {"key": "allevents_banking", "label": "All-events", "aggregator": True,
      "url": "https://all-events.ru/events/calendar/theme-is-banking/", "parser": "schema_org"},
+    {"key": "profbanking", "label": "ПрофБанкинг", "aggregator": True,
+     "url": "https://www.profbanking.com/news/126-calendar", "parser": "profbanking"},
+    {"key": "moex_ir", "label": "Московская биржа", "aggregator": True,
+     "url": "https://www.moex.com/a8915", "parser": "moex"},
+    {"key": "cfo_russia", "label": "CFO-Russia", "aggregator": True, "organizer": "CFO-Russia",
+     "url": "https://www.cfo-russia.ru/meropriyatiya/", "parser": "cfo",
+     "pages": ["https://www.cfo-russia.ru/meropriyatiya/conference2026.php",
+               "https://www.cfo-russia.ru/meropriyatiya/conference2027.php"]},
+    {"key": "expomap_fin", "label": "Expomap", "aggregator": True,
+     "url": "https://expomap.ru/conference/theme/finansy-banki-investicii/", "parser": "jsonld"},
 ]
 SITE_LABEL = {s["key"]: s["label"] for s in SITES}
 
@@ -204,8 +214,115 @@ def parse_schema_org(page: str, base: str, today: date | None = None) -> list[di
     return out
 
 
-PARSERS = {"cbr": parse_cbr, "asros": parse_asros,
-           "bosfera_calendar": parse_bosfera_calendar, "schema_org": parse_schema_org}
+_PB_LEAD = re.compile(rf"^\d{{1,2}}(?:{_DASH}\d{{1,2}})?\s+{_MON}(?:\s+20\d{{2}})?(?:\s+года)?\s+", re.I)
+_PB_VERB = re.compile(r"^(?:в\s+.{2,60}?\s+)?(?:состоится|пройд[её]т|будет проходить)\s+", re.I)
+_PB_TAIL = re.compile(r"\s+(?:состоится|пройд[её]т)\s+.*$", re.I)
+_CITY = re.compile(r"\bв\s+(Москве|Санкт-Петербурге|Сочи|Казани|Екатеринбурге|Новосибирске|Нижнем Новгороде)\b")
+_CITY_NOM = {"Москве": "Москва", "Санкт-Петербурге": "Санкт-Петербург", "Сочи": "Сочи", "Казани": "Казань",
+             "Екатеринбурге": "Екатеринбург", "Новосибирске": "Новосибирск", "Нижнем Новгороде": "Нижний Новгород"}
+
+
+def parse_profbanking(page: str, base: str, today: date | None = None) -> list[dict]:
+    """ПрофБанкинг: анонс — заметка. Дата мероприятия стоит в заголовке или в первых словах текста
+    (рядом в разметке — дата публикации заметки, её не берём). Название — заголовок без даты и «состоится»."""
+    out = []
+    # по кускам от заголовка до заголовка: вступление заметки не должно захватить соседнюю
+    for blk in re.split(r'<h2 itemprop="name">', page or "")[1:]:
+        m = re.match(r'\s*<a href="([^"]+)"[^>]*>(.*?)</a>\s*</h2>(.*)', blk[:3000], re.S)
+        if not m:
+            continue
+        head = _txt(m.group(2))
+        im = re.search(r'class="introtext"[^>]*>(.*?)</div>', m.group(3), re.S)
+        intro = _txt(im.group(1)) if im else ""
+        dates = parse_dates(head, today) if _PB_LEAD.match(head) or _PB_TAIL.search(head) else None
+        if not dates and re.match(r"\d{1,2}", intro):          # текст начинается с даты мероприятия
+            dates = parse_dates(intro[:60], today)
+        name = _PB_TAIL.sub("", _PB_VERB.sub("", _PB_LEAD.sub("", head))).strip()
+        if len(name) > 110 and ":" in name:                     # «Форум «…»: как превратить…» — без подзаголовка
+            name = name.split(":", 1)[0].strip()
+        cm = _CITY.search(f"{head} {intro[:200]}")
+        it = _item(name[:1].upper() + name[1:], dates, url=urljoin(base, m.group(1)),
+                   place=_CITY_NOM[cm.group(1)] if cm else "", note=intro)
+        if it:
+            out.append(it)
+    return out
+
+
+def parse_moex(page: str, base: str, today: date | None = None) -> list[dict]:
+    """Календарь Московской биржи: строка таблицы «дата | город | тема | название | организатор».
+    Архив в той же странице записан датами цифрами — он нам не нужен и не разбирается."""
+    out = []
+    for row in re.findall(r"<tr[^>]*>(.*?)</tr>", page or "", re.S):
+        cells = re.findall(r"<td[^>]*>(.*?)</td>", row, re.S)
+        if len(cells) != 5 or not re.search(r"20\d{2}", _txt(cells[0])):
+            continue
+        a = re.search(r'<a[^>]+href="([^"]+)"', cells[3])
+        it = _item(cells[3], parse_dates(cells[0], today), url=html.unescape(a.group(1)).split("?")[0] if a else "",
+                   place=cells[1], organizer=cells[4], strict=True)
+        if it:
+            out.append(it)
+    return out
+
+
+def parse_cfo(page: str, base: str, today: date | None = None) -> list[dict]:
+    """План мероприятий CFO-Russia: карточка — «N. Название» со ссылкой и строка «дата город»."""
+    out = []
+    for m in re.finditer(r'<a href="([^"]+)" class="card-title">(.*?)</a>.{0,300}?class="card-date">(.*?)</p>',
+                         page or "", re.S):
+        when = _txt(m.group(3))
+        place = re.sub(r"^.*?(?:20\d{2}\s*года?|20\d{2})\s*", "", when)
+        it = _item(re.sub(r"^\s*\d+\.\s*", "", _txt(m.group(2))), parse_dates(when, today),
+                   url=urljoin(base, m.group(1)), place=place, strict=True)
+        if it:
+            out.append(it)
+    return out
+
+
+def parse_jsonld(page: str, base: str, today: date | None = None) -> list[dict]:
+    """Каталог с разметкой JSON-LD (schema.org/Event). Зарубежные мероприятия не берём."""
+    import json
+    out = []
+
+    def walk(o):
+        if isinstance(o, dict):
+            if str(o.get("@type", "")).endswith("Event"):
+                yield o
+            for v in o.values():
+                yield from walk(v)
+        elif isinstance(o, list):
+            for v in o:
+                yield from walk(v)
+    for blk in re.findall(r'<script[^>]*application/ld\+json[^>]*>(.*?)</script>', page or "", re.S | re.I):
+        try:
+            data = json.loads(blk)
+        except ValueError:
+            continue
+        for e in walk(data):
+            loc = e.get("location") or {}
+            loc = loc[0] if isinstance(loc, list) and loc else loc
+            adr = loc.get("address") if isinstance(loc, dict) else {}
+            adr = adr if isinstance(adr, dict) else {}
+            country = str(adr.get("addressCountry") or "").strip().lower()
+            if country and country not in ("ru", "rus", "россия", "russia", "российская федерация"):
+                continue
+            try:
+                a = date.fromisoformat(str(e.get("startDate") or "")[:10])
+                b = date.fromisoformat(str(e.get("endDate") or e.get("startDate") or "")[:10])
+            except ValueError:
+                continue
+            online = "Online" in str(e.get("eventAttendanceMode") or "")
+            it = _item(str(e.get("name") or ""), (a, max(a, b)), url=str(e.get("url") or ""),
+                       place="онлайн" if online else str(adr.get("addressLocality") or
+                                                         (loc.get("name") if isinstance(loc, dict) else "") or ""),
+                       note=str(e.get("description") or ""), strict=True)
+            if it:
+                out.append(it)
+    return out
+
+
+PARSERS = {"cbr": parse_cbr, "asros": parse_asros, "bosfera_calendar": parse_bosfera_calendar,
+           "schema_org": parse_schema_org, "profbanking": parse_profbanking, "moex": parse_moex,
+           "cfo": parse_cfo, "jsonld": parse_jsonld}
 
 # ── склейка повторов: одно мероприятие на разных сайтах ─────────────────────
 _STOP = {"и", "в", "на", "по", "для", "о", "об", "с", "к", "из", "the", "of", "and", "конференция", "форум",
@@ -239,10 +356,16 @@ def fetch_site(site: dict, today: date | None = None) -> tuple[list[dict], str |
     """Мероприятия с одного сайта и ошибка, если страница не прочиталась или пуста."""
     from . import news as nm
     try:
-        r = nm._get(site["url"])
-        if r.status_code != 200:
-            return [], f"http {r.status_code}"
-        items = PARSERS[site["parser"]](r.text, site["url"], today)
+        items, seen = [], set()
+        for url in site.get("pages") or [site["url"]]:
+            r = nm._get(url)
+            if r.status_code != 200:
+                return [], f"http {r.status_code}"
+            for it in PARSERS[site["parser"]](r.text, url, today):
+                key = (it["title"], it["starts_on"])
+                if key not in seen:
+                    seen.add(key)
+                    items.append(it)
         for it in items:
             if not it["organizer"] and site.get("organizer"):
                 it["organizer"] = site["organizer"]

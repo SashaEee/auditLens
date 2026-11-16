@@ -2977,28 +2977,33 @@ function EvNews({docs}){
   </div>;
 }
 
-function EvRow({e,today,past}){
+function EvRow({e,today,past,onChanged}){
   const s=evSpan(e), soon=past?null:evSoon(e,today);
   const meta=[e.organizer,e.place||(e.online?"онлайн":"")].filter(Boolean);
   const n=(e.sources||[]).length;
   const from=e.by_colleague?"добавлено коллегой":n>1?`${n} ${plural(n,"источник","источника","источников")}`
     :(e.sources[0]&&e.sources[0]!==e.organizer?e.sources[0]:"сайт организатора");
-  return <a className="ev-row" href={e.url||undefined} target="_blank" rel="noopener noreferrer"
-      onClick={()=>trkEvent({kind:"news_click",page:"events",payload:{url:e.url,source:"events",group:past?"past":"upcoming",title:e.title}})}>
+  const ppl=past?e.was:e.going;
+  return <a className={"ev-row"+(e.hidden?" hid":"")} href={`#events?e=${e.id}`}
+      onClick={()=>evTrk("event_open",{event:e.id,from:past?"past":"upcoming"})}>
     {past?<span className="ev-pd">{evDate(e)}</span>
       :<div className="ev-date"><div className="ev-d">{s.d}</div><div className="ev-m">{s.m}</div></div>}
     <div className="ev-main">
-      <div className="ev-t">{e.title}{soon&&<span className="ev-tag soon">{soon}</span>}</div>
+      <div className="ev-t">{e.title}{soon&&<span className="ev-tag soon">{soon}</span>}{e.hidden&&<span className="ev-tag warn">убрано из анонсов</span>}</div>
       <div className="ev-meta">{meta.map((x,i)=><React.Fragment key={i}><span>{x}</span><i>·</i></React.Fragment>)}
         <span data-tip={n>1?e.sources.join(", "):undefined}>{from}</span></div>
       {!past&&e.note&&<div className="ev-note">{e.note}</div>}
     </div>
-    <div className="ev-side"><Ic.ext/></div>
+    <div className="ev-side">
+      {ppl&&ppl.length>0&&<span className="ev-going" data-tip={ppl.map(p=>p.name).join(", ")}><EvAvatars people={ppl}/>
+        <span className="ev-going-t">{past?`из коллег: ${ppl.length}`:`${ppl.length===1?"идёт":"идут"}: ${ppl.length}`}</span></span>}
+      <EvMarkBtn e={e} past={past} onChanged={onChanged} sm/>
+    </div>
   </a>;
 }
 
 // Карточка итогов: обложка, кто делится, о чём, действия
-function EvJournal({d,onEdit,onChanged,canFront}){
+function EvJournal({d,onEdit,onChanged,canFront,compact}){
   const e=d.event||{}, open=evDocUrl(d.id), names=(d.authors||[]).map(a=>a.name).filter(Boolean);
   const caseItem={kind:"news",url:location.origin+location.pathname+open,title:d.title,
     meta:{source:"events",domain:"AuditLens · итоги от коллег",ts:d.published_at,summary:d.annotation||"",group:"events"}};
@@ -3009,26 +3014,30 @@ function EvJournal({d,onEdit,onChanged,canFront}){
       .catch(()=>{}).finally(()=>setFronting(false)); };
   const restore=()=>evReq("PUT",`/api/events/doc/${d.id}`,JSON.stringify({published:true}))
     .then(()=>{ evTrk("event_doc_restore",{doc:d.id}); onChanged&&onChanged(); }).catch(()=>{});
-  return <article className={"surface ev-j"+(d.withdrawn?" off":"")}>
-    <a className="ev-cover" href={open} aria-label={`Читать: ${d.title}`}>
-      <img src={`/api/events/doc/${d.id}/page/1?v=${d.v}`} alt="" loading="lazy"/><span className="pg">{d.pages} стр.</span></a>
+  const pdf=evIsPdf(d), file=`/api/events/doc/${d.id}/file`;
+  return <article className={"surface ev-j"+(d.withdrawn?" off":"")+(compact?" sm":"")}>
+    <EvCover d={d} href={pdf?open:file}/>
     <div>
       <div className="ev-j-eb"><span className="ev-tag reg">{evKind(d)}</span>
         {d.withdrawn&&<span className="ev-tag warn" data-tip="Коллеги этот документ не видят. Видят только авторы — чтобы вернуть.">Снято с публикации</span>}
         {!d.withdrawn&&d.pending&&d.can_edit&&<span className="ev-tag" data-tip="В разделе итоги видны всем. На главной странице и в рассылке они появятся после подтверждения владельца сервиса.">на главной — после подтверждения</span>}
-        {e.title&&<span>{e.title}</span>}{e.starts_on&&<><i>·</i><span>{evDate(e)} {evSpan(e).y}</span></>}
-        {e.place&&<><i>·</i><span>{e.place}</span></>}</div>
-      <h3 className="ev-j-t"><a href={open}>{d.title}</a></h3>
+        {!compact&&e.title&&<a className="ev-j-ev" href={`#events?e=${e.id}`} data-tip="Страница мероприятия: материалы организатора и публикации">{e.title}</a>}
+        {!compact&&e.starts_on&&<><i>·</i><span>{evDate(e)} {evSpan(e).y}</span></>}
+        {!compact&&e.place&&<><i>·</i><span>{e.place}</span></>}
+        {compact&&<span>{evSize(d)}</span>}</div>
+      <h3 className="ev-j-t">{pdf?<a href={open}>{d.title}</a>:d.title}</h3>
       {names.length>0&&<div className="ev-by"><EvAvatars people={d.authors} lg/>
         <span><b>{names.slice(0,4).join(", ")}{names.length>4?` и ещё ${names.length-4}`:""}</b>{" "}
           <span className="ev-by-m">{evVerb(d.authors)}{d.published_at?` · опубликовано ${fmtDateMsk(d.published_at)}`:""}</span></span></div>}
       {d.annotation&&<p className="ev-j-txt">{d.annotation}</p>}
       {(d.highlights||[]).length>0&&<ul className="ev-main-list">{d.highlights.map((h,i)=><li key={i}>{h}</li>)}</ul>}
       <div className="ev-acts">
-        <a className="btn btn-primary" href={open}>Читать {evKind(d).toLowerCase()}</a>
-        <a className="btn btn-ghost" href={`/api/events/doc/${d.id}/file`} download={d.filename}
-           onClick={()=>evTrk("event_doc_download",{doc:d.id,from:"card"})}><EvIc.down/>Скачать PDF</a>
+        {pdf&&<a className="btn btn-primary" href={open}>Читать {evKind(d).toLowerCase()}</a>}
+        <a className={"btn "+(pdf?"btn-ghost":"btn-primary")} href={file} download={d.filename}
+           onClick={()=>evTrk("event_doc_download",{doc:d.id,from:"card"})}><EvIc.down/>Скачать {EV_FT[d.ftype]||"PDF"}</a>
         {!d.withdrawn&&<CaseAddBtn variant="ghost" item={caseItem} src="event_doc"/>}
+        {!d.withdrawn&&<button type="button" className="btn btn-ghost" onClick={()=>evAskAI({...d,event:e})}
+          data-tip="Откроется ИИ-помощник с началом вопроса — допишите, что хотите узнать"><Ic.spark/>Спросить ИИ-помощника</button>}
         {canFront&&d.pending&&!d.withdrawn&&<button type="button" className="btn btn-ghost" disabled={fronting} onClick={toFront}
           data-tip="Плашка и лента на главной на 7 дней, уведомление всем, блок в завтрашнем письме">Показать на главной</button>}
         {d.can_edit&&d.withdrawn&&<button type="button" className="btn btn-ghost" onClick={restore}>Вернуть в публикацию</button>}
@@ -3055,7 +3064,7 @@ function EvReader({docId,startPage,onClose}){
   const onCloseRef=useRef(onClose); onCloseRef.current=onClose;
   useEffect(()=>{ let on=true; setD(null); setErr(null); seen.current={max:1,t0:Date.now(),pages:0};
     apiFetch(`/api/events/doc/${docId}`).then(x=>{ if(!on)return; setD(x); seen.current.pages=x.pages;
-      evTrk("event_doc_open",{doc:docId}); })
+      if(evIsPdf(x))evTrk("event_doc_open",{doc:docId}); })
       .catch(e=>{ if(on)setErr(String(e&&e.message||e)); });
     return()=>{ on=false; const s=seen.current;
       if(s.pages)evTrk("event_doc_read",{doc:docId,max_page:s.max,pages:s.pages,sec:Math.round((Date.now()-s.t0)/1000)}); };
@@ -3086,7 +3095,7 @@ function EvReader({docId,startPage,onClose}){
   const org=uniq.filter(isOrg), rest=uniq.filter(l=>!isOrg(l));
   const linkRow=(l,i)=>{ let path=""; try{ path=decodeURIComponent(new URL(l.u).pathname).replace(/\/$/,""); }catch{}
     return <a key={i} className="ev-rl" href={l.u} target="_blank" rel="noopener noreferrer"
-        onClick={()=>trkEvent({kind:"news_click",page:"events",payload:{url:l.u,source:"event_doc",group:"links",title:d.title}})}>
+        onClick={()=>trkEvent({kind:"news_click",page:"events",payload:{url:l.u,source:"event_doc",group:"links",title:d.title,doc:docId}})}>
       <b>{evHost(l.u)}</b><span>стр. {l.p}{path&&path.length>1?` · ${path.length>36?path.slice(0,34)+"…":path}`:""}</span></a>; };
   const caseItem=d&&{kind:"news",url:location.origin+location.pathname+evDocUrl(docId),title:d.title,
     meta:{source:"events",domain:"AuditLens · итоги от коллег",ts:d.published_at,summary:d.annotation||"",group:"events"}};
@@ -3099,13 +3108,14 @@ function EvReader({docId,startPage,onClose}){
         <div className="ev-rd-ttl"><b>{d?d.title:err?"Документ не открылся":"Открываю…"}</b>
           {d&&<span>{[(d.authors||[]).map(a=>a.name).filter(Boolean).join(", "),
             ev.title?`${ev.title}${ev.starts_on?`, ${evDate(ev)} ${evSpan(ev).y}`:""}`:""].filter(Boolean).join(" · ")}</span>}</div>
-        {d&&<span className="ev-rd-pg" role="status"><span className="desk">Страница </span>{pg} из {d.pages}</span>}
-        {d&&<>
+        {d&&evIsPdf(d)&&<span className="ev-rd-pg" role="status"><span className="desk">Страница </span>{pg} из {d.pages}</span>}
+        {d&&evIsPdf(d)&&<>
           <span className="ev-rd-zoom desk"><button type="button" aria-label="Мельче" disabled={zoom<=0.71} onClick={()=>setZoom(z=>Math.max(0.7,+(z-0.1).toFixed(2)))}>−</button>
             <span>{Math.round(zoom*100)}%</span>
             <button type="button" aria-label="Крупнее" disabled={zoom>=1.59} onClick={()=>setZoom(z=>Math.min(1.6,+(z+0.1).toFixed(2)))}>+</button></span>
           <button type="button" className="btn btn-ghost btn-sm desk" onClick={copy} data-tip="Ссылка на эту страницу журнала"><EvIc.link/>{copied?"Скопировано":"Ссылка"}</button>
           <span className="desk"><CaseAddBtn variant="ghost" item={caseItem} src="event_doc"/></span>
+          <button type="button" className="btn btn-ghost btn-sm desk ev-rd-ai" onClick={()=>evAskAI(d)}><Ic.spark/>Спросить ИИ-помощника</button>
           <button type="button" className={"btn btn-ghost btn-sm ev-rd-lk"+(links?" on":"")} aria-expanded={links} onClick={()=>setLinks(v=>!v)}>Ссылки · {uniq.length}</button>
           <a className="btn btn-primary btn-sm desk" href={`/api/events/doc/${docId}/file`} download={d.filename}
              onClick={()=>evTrk("event_doc_download",{doc:docId,from:"reader",page:pg})}><EvIc.down/>Скачать PDF</a>
@@ -3114,6 +3124,11 @@ function EvReader({docId,startPage,onClose}){
       {err?<div className="ev-rd-err"><ErrState msg={/404/.test(err)?"Документ снят с публикации или ссылка устарела":err}/>
           <button type="button" className="btn btn-ghost" onClick={onClose}>К мероприятиям</button></div>
        :!d?<div className="ev-rd-err"><div className="skel" style={{width:"min(820px,92%)",aspectRatio:"595/842",borderRadius:4}}/></div>
+       :!evIsPdf(d)?<div className="ev-rd-err"><div className="surface ev-none ev-rd-off">
+           <b>{EV_FT[d.ftype]||"Файл"} по страницам здесь не читается</b>
+           <span>Скачайте файл и откройте его у себя. Прямо в AuditLens читаются итоги в PDF.</span>
+           <a className="btn btn-primary" href={`/api/events/doc/${docId}/file`} download={d.filename}
+              onClick={()=>evTrk("event_doc_download",{doc:docId,from:"reader"})}><EvIc.down/>Скачать {EV_FT[d.ftype]||"файл"}</a></div></div>
        :<div className="ev-rd-body">
         <div className="ev-rd-th" ref={thRef}>
           {pages.map(n=><button key={n} type="button" className={"ev-th"+(n===pg?" on":"")} data-n={n} onClick={()=>jump(n)}
@@ -3126,7 +3141,7 @@ function EvReader({docId,startPage,onClose}){
             <img src={`/api/events/doc/${docId}/page/${n}?v=${d.v}`} alt={`Страница ${n}`} loading={n>2?"lazy":undefined}/>
             {(d.links||[]).filter(l=>l.p===n).map((l,i)=><a key={i} href={l.u} target="_blank" rel="noopener noreferrer"
                 aria-label={evHost(l.u)} data-tip={evHost(l.u)} style={{left:l.l+"%",top:l.t+"%",width:l.w+"%",height:l.h+"%"}}
-                onClick={()=>trkEvent({kind:"news_click",page:"events",payload:{url:l.u,source:"event_doc",group:"page",title:d.title}})}/>)}
+                onClick={()=>trkEvent({kind:"news_click",page:"events",payload:{url:l.u,source:"event_doc",group:"page",title:d.title,doc:docId}})}/>)}
           </div>)}
         </div>
         <aside className={"ev-rd-side"+(links?" open":"")}>
@@ -3137,7 +3152,7 @@ function EvReader({docId,startPage,onClose}){
           {rest.length>0&&<><div className="ev-rd-g">{org.length?"Публикации и материалы":"Ссылки"} · {rest.length}</div>{rest.map(linkRow)}</>}
         </aside>
       </div>}
-      {d&&<div className="ev-rd-bot">
+      {d&&evIsPdf(d)&&<div className="ev-rd-bot">
         <a className="btn btn-ghost" href={`/api/events/doc/${docId}/file`} download={d.filename}
            onClick={()=>evTrk("event_doc_download",{doc:docId,from:"reader",page:pg})}><EvIc.down/>Скачать</a>
         <CaseAddBtn variant="ghost" item={caseItem} src="event_doc"/>
@@ -3163,7 +3178,7 @@ function EvEdit({d,onClose,onSaved}){
   const[busy,setBusy]=useState(false);
   const[err,setErr]=useState(null);
   const[up,setUp]=useState(null);                 // идёт замена файла: {name,pct}
-  const[file,setFile]=useState({name:d.filename,pages:d.pages});
+  const[file,setFile]=useState({name:d.filename,pages:d.pages,ftype:d.ftype});
   const inp=useRef(null);
   const save=async(close)=>{ setBusy(true); setErr(null);
     try{ await evReq("PUT",`/api/events/doc/${d.id}`,JSON.stringify({title,annotation:ann,highlights:hl.split("\n")}));
@@ -3173,7 +3188,7 @@ function EvEdit({d,onClose,onSaved}){
     const bad=evPdfBad(f); if(bad){ setErr(bad); return; }
     setErr(null); setUp({name:f.name,pct:0});
     try{ const last=await evUpload(`/api/events/doc/${d.id}/file`,f,pct=>setUp({name:f.name,pct}));
-      if(last&&last.doc){ setFile({name:last.doc.filename,pages:last.doc.pages});
+      if(last&&last.doc){ setFile({name:last.doc.filename,pages:last.doc.pages,ftype:last.doc.ftype});
         evTrk("event_doc_file",{doc:d.id,pages:last.doc.pages}); onSaved(); }
     }catch(er){ setErr(evUpErr(er)); } finally{ setUp(null); } };
   const withdraw=async(close)=>{
@@ -3192,10 +3207,10 @@ function EvEdit({d,onClose,onSaved}){
         <textarea className="ev-ta ev-ta-s" value={hl} rows={4} onChange={e=>setHl(e.target.value)}/></label>
       <div className="ev-f"><span className="ev-lbl">Файл</span>
         <div className="ev-file"><div className="ev-file-n"><b>{up?up.name:file.name}</b>
-            <span role="status">{up?`Загружаю… ${up.pct}%${up.pct>=100?" · разбираю страницы":""}`:evPages(file.pages)}</span></div>
+            <span role="status">{up?`Загружаю… ${up.pct}%${up.pct>=100?" · разбираю страницы":""}`:evSize(file)}</span></div>
           <button type="button" className="btn btn-ghost btn-sm" disabled={!!up||busy} onClick={()=>inp.current&&inp.current.click()}>Заменить файл</button>
-          <input ref={inp} type="file" accept="application/pdf,.pdf" hidden onChange={pick}/></div>
-        <div className="ev-hint">PDF до 20 МБ. Новый файл заменит прежний сразу; ссылка, авторы и место на главной сохранятся.</div>
+          <input ref={inp} type="file" accept={EV_ACCEPT} hidden onChange={pick}/></div>
+        <div className="ev-hint">PDF, Word или PowerPoint до 20 МБ. Новый файл заменит прежний сразу; ссылка, авторы и место на главной сохранятся.</div>
         <EvSigmaNote/></div>
       {err&&<div className="ev-err" role="alert">{err}</div>}
       <div className="ev-form-b">
@@ -3227,7 +3242,9 @@ function EvSigmaNote(){
   return <div className="ev-sigma" role="note"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.2"/></svg>
     <span>{EV_SIGMA}</span></div>;
 }
-const evPdfBad=f=>!f?"":(!/\.pdf$/i.test(f.name)&&f.type!=="application/pdf")?"Нужен файл PDF. Word и PowerPoint сохраните в PDF."
+const EV_ACCEPT="application/pdf,.pdf,.docx,.pptx";
+const evPdfBad=f=>!f?"":(!/\.(pdf|docx|pptx)$/i.test(f.name)&&f.type!=="application/pdf")
+  ?"Принимаем PDF, Word (.docx) и PowerPoint (.pptx). Старые .doc и .ppt сохраните заново."
   :f.size>20*1024*1024?"Файл больше 20 МБ.":"";
 
 // Поля мероприятия — общие для «Предложить мероприятие» и нового мероприятия в форме итогов
@@ -3284,7 +3301,7 @@ function EvPropose({onClose,onSaved}){
 
 // «Поделиться итогами»: файл → мероприятие → кто был → о чём итоги → опубликовать.
 // Руками заполняется немногое: мероприятие находится по тексту файла, аннотацию набрасывает модель.
-function EvShare({pick,canFront,meName,onClose,onSaved}){
+function EvShare({pick,canFront,meName,initEvent,onClose,onSaved}){
   const[st,setSt]=useState(null);              // принятый файл: {token,filename,pages,links,title,event,draft}
   const[up,setUp]=useState(null);              // идёт загрузка: {name,pct}
   const[err,setErr]=useState(null);
@@ -3294,7 +3311,7 @@ function EvShare({pick,canFront,meName,onClose,onSaved}){
   const[ann,setAnn]=useState("");
   const[hl,setHl]=useState("");
   const[drafted,setDrafted]=useState(false);
-  const[ev,setEv]=useState(null);              // выбранное мероприятие
+  const[ev,setEv]=useState(initEvent||null);   // выбранное мероприятие (со страницы мероприятия — уже известно)
   const[evQ,setEvQ]=useState("");
   const[isNew,setIsNew]=useState(false);
   const[nv,setNv]=useState(EV_NEW);
@@ -3308,7 +3325,7 @@ function EvShare({pick,canFront,meName,onClose,onSaved}){
     setErr(null); setUp({name:f.name,pct:0});
     try{ const r=await evUpload("/api/events/upload",f,pct=>setUp({name:f.name,pct}));
       setSt(r); setTitle(r.title||"");
-      if(r.event){ setEv(r.event); setIsNew(false); }
+      if(r.event&&!initEvent){ setEv(r.event); setIsNew(false); }
       const dr=r.draft||{};
       if(dr.annotation){ setAnn(dr.annotation); setHl((dr.highlights||[]).join("\n")); setDrafted(true); }
       evTrk("event_doc_staged",{pages:r.pages,found:!!r.event,draft:!!dr.annotation});
@@ -3331,17 +3348,17 @@ function EvShare({pick,canFront,meName,onClose,onSaved}){
       {/* ① файл */}
       <div className="ev-f"><span className="ev-lbl">Файл</span>
         {st&&!up?<div className="ev-file"><div className="ev-file-n"><b>{st.filename}</b>
-              <span>{evPages(st.pages)}{st.links?` · ${st.links} ${plural(st.links,"ссылка","ссылки","ссылок")} со страниц`:""} · прочитан</span></div>
+              <span>{evSize(st)}{st.links?` · ${st.links} ${plural(st.links,"ссылка","ссылки","ссылок")} со страниц`:""} · прочитан</span></div>
             <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={()=>inp.current&&inp.current.click()}>Другой файл</button></div>
           :<div className={"ev-drop"+(drag?" over":"")+(up?" busy":"")}
               onDragOver={e=>{e.preventDefault();setDrag(true);}} onDragLeave={()=>setDrag(false)}
               onDrop={e=>{e.preventDefault();setDrag(false);if(!up)take(e.dataTransfer.files&&e.dataTransfer.files[0]);}}>
             {up?<><b>{up.name}</b><span role="status">{up.pct<100?`Загружаю… ${up.pct}%`:"Читаю файл и готовлю набросок аннотации…"}</span></>
-              :<><b>Перетащите сюда PDF</b>
+              :<><b>Перетащите сюда файл</b>
                 <button type="button" className="btn btn-ghost btn-sm" onClick={()=>inp.current&&inp.current.click()}>Выбрать файл</button></>}
           </div>}
-        <input ref={inp} type="file" accept="application/pdf,.pdf" hidden onChange={e=>{const f=e.target.files&&e.target.files[0];e.target.value="";take(f);}}/>
-        <div className="ev-hint">PDF до 20 МБ — будет читаться прямо в AuditLens, по страницам. Word и PowerPoint сохраните в PDF. Документы с пометкой ограниченного доступа и данными клиентов не загружайте.</div>
+        <input ref={inp} type="file" accept={EV_ACCEPT} hidden onChange={e=>{const f=e.target.files&&e.target.files[0];e.target.value="";take(f);}}/>
+        <div className="ev-hint">До 20 МБ. PDF читается прямо в AuditLens, по страницам; Word и PowerPoint коллеги смогут только скачать. Документы с пометкой ограниченного доступа и данными клиентов не загружайте.</div>
         {!st&&<EvSigmaNote/>}</div>
       {st&&<>
         {/* ② мероприятие */}
@@ -3391,6 +3408,186 @@ function EvShare({pick,canFront,meName,onClose,onSaved}){
   </RvModal>;
 }
 
+// Тип файла итогов: PDF читается в сервисе по страницам, Word и PowerPoint — только скачиваются
+const EV_FT={pdf:"PDF",docx:"Word",pptx:"PowerPoint"};
+const evIsPdf=d=>!d||!d.ftype||d.ftype==="pdf";
+const evSize=d=>evIsPdf(d)?evPages(d.pages):d.ftype==="pptx"&&d.pages?`${d.pages} ${plural(d.pages,"слайд","слайда","слайдов")}`:EV_FT[d.ftype]||"файл";
+// «Спросить ИИ-помощника»: вопрос подставляется в поле помощника и не отправляется сам
+const evAskAI=(d)=>{ evTrk("event_doc_ask",{doc:d.id});
+  bfGoAI(`По итогам мероприятия «${(d.event&&d.event.title)||d.title}» (${evKind(d).toLowerCase()} коллег «${d.title}»): `); };
+// адрес страницы коротко: сайт и путь — когда заголовка страницы нет
+const evAddr=(u)=>{ let p=""; try{ const x=new URL(u); p=decodeURIComponent(x.pathname).replace(/\/$/,"")+(x.search&&x.search.length<24?x.search:""); }catch{}
+  return evHost(u)+(p.length>1?(p.length>46?p.slice(0,44)+"…":p):""); };
+// отметка «Пойду» / «участвовал»: сервер запоминает, коллеги видят имя рядом с мероприятием
+const evMark=(id,role,on)=>evReq("POST",`/api/events/item/${id}/mark`,JSON.stringify({role,on}))
+  .then(()=>evTrk("event_mark",{event:id,role,on}));
+
+// Обложка: первая страница PDF; у Word и PowerPoint страниц нет — плашка с типом файла
+function EvCover({d,href,thumb}){
+  const body=evIsPdf(d)
+    ?<><img src={`/api/events/doc/${d.id}/page/1?${thumb?"t=1&":""}v=${d.v}`} alt="" loading="lazy"/><span className="pg">{d.pages} стр.</span></>
+    :<span className="ev-cover-ft"><b>{EV_FT[d.ftype]||"Файл"}</b><span>{d.ftype==="pptx"&&d.pages?evSize(d):"документ"}</span></span>;
+  return href?<a className="ev-cover" href={href} aria-label={`Открыть: ${d.title}`}>{body}</a>:<span className="ev-cover">{body}</span>;
+}
+
+// Кнопка-отметка у мероприятия: до него — «Пойду», после — «Участвовал» (без рода: «Отметить участие»)
+function EvMarkBtn({e,past,onChanged,sm}){
+  const[busy,setBusy]=useState(false);
+  const role=past?"was":"going", on=past?e.me_was:e.me_going;
+  const click=(ev)=>{ ev.preventDefault(); ev.stopPropagation(); if(busy)return; setBusy(true);
+    evMark(e.id,role,!on).then(()=>onChanged&&onChanged()).catch(()=>{}).finally(()=>setBusy(false)); };
+  return <button type="button" className={"btn ev-go"+(on?" on":"")+(sm?" btn-sm":"")} aria-pressed={!!on} disabled={busy} onClick={click}
+    data-tip={past?(on?"Вы отмечены среди тех, кто был. Нажмите, чтобы снять отметку":"Отметьте, если были на мероприятии: коллеги увидят, к кому обратиться")
+      :(on?"Коллеги видят, что вы идёте. Нажмите, чтобы снять отметку":"Коллеги увидят ваше имя рядом с мероприятием; после него напомним поделиться итогами")}>
+    {past?(on?"Вы участвовали":"Отметить участие"):(on?"Вы идёте":"Пойду")}</button>;
+}
+const evPplLine=(list,past)=>{ const n=(list||[]).length; if(!n)return "";
+  const names=`${list.slice(0,2).map(p=>p.name).join(", ")}${n>2?` и ещё ${n-2}`:""}`;
+  // прошедшее — существительным («из коллег»): глагол в прошедшем времени потребовал бы рода
+  return past?`из коллег: ${names}`:`${n===1?"идёт":"идут"}: ${names}`; };
+
+// Страница мероприятия. Три источника стоят раздельно и подписаны: рассказ коллег,
+// материалы организатора, открытые публикации (и пересказ модели по ним — с пометкой «ИИ»).
+function EvEventPage({id,onShare,onEdit}){
+  const[d,setD]=useState(null);
+  const[err,setErr]=useState(null);
+  const[more,setMore]=useState(false);
+  const[busy,setBusy]=useState("");
+  const load=useCallback(()=>apiFetch(`/api/events/item/${id}`).then(x=>{setD(x);setErr(null);})
+    .catch(e=>setErr(String(e&&e.message||e))),[id]);
+  useEffect(()=>{ setD(null); setMore(false); load(); },[load]);
+  if(err&&!d)return <div className="fade-in evp"><a className="ev-back" href="#events"><EvIc.back/>Мероприятия</a>
+    <ErrState msg={/404/.test(err)?"Мероприятие не найдено: возможно, его убрали из анонсов":err}/></div>;
+  if(!d)return <LoadingPage/>;
+  const e=d.event, past=d.past, press=d.press||[], org=d.organizer||[];
+  const ppl=past?e.was:e.going;
+  const refresh=()=>{ setBusy("mat"); evReq("POST",`/api/events/item/${id}/materials`,"{}")
+    .then(()=>{ setTimeout(load,20000); setTimeout(()=>{load();setBusy("");},45000); }).catch(()=>setBusy("")); };
+  const hide=(on)=>{ if(on&&!window.confirm("Убрать мероприятие из анонсов?\n\nКоллеги перестанут его видеть. Вернуть можно здесь же."))return;
+    evReq("POST",`/api/events/item/${id}/hide`,JSON.stringify({on})).then(load).catch(()=>{}); };
+  const hideMat=(m)=>evReq("POST",`/api/events/material/${m.id}/hide`,"{}").then(load).catch(()=>{});
+  const from=m=>m.from==="search"?"найдено поиском":m.from==="doc"?`из итогов коллег${m.page?`, стр. ${m.page}`:""}`:"сайт организатора";
+  const matRow=(m,n)=><div key={m.id} className="ev-mat">
+    <a className="ev-mat-a" href={m.url} target="_blank" rel="noopener noreferrer"
+       onClick={()=>trkEvent({kind:"news_click",page:"events",payload:{url:m.url,source:"event_material",group:m.from,title:m.title||m.host}})}>
+      <span className="ev-mat-t">{n?<sup>{n}</sup>:null}{m.title||evAddr(m.url)}</span>
+      <span className="ev-mat-m">{[m.title?evHost(m.url):(m.tried?"страница не открылась — показан адрес":"заголовок ещё не прочитан — показан адрес"),
+        m.date?evDate({starts_on:m.date,ends_on:m.date}):""].filter(Boolean).join(" · ")}</span></a>
+    <span className="ev-mat-o">{from(m)}</span>
+    {d.can_manage&&<button type="button" className="ev-mat-x" aria-label="Убрать из списка" data-tip="Убрать из списка (видно только вам)" onClick={()=>hideMat(m)}>×</button>}
+  </div>;
+  const refN={}; ((d.summary&&d.summary.refs)||[]).forEach((mid,i)=>{refN[mid]=i+1;});
+  const shown=more?press:press.slice(0,6);
+  return <div className="fade-in evp">
+    <div className="fy-seg-mob"><OvSeg page="events"/></div>
+    <a className="ev-back" href={past?"#events?tab=results":"#events"}><EvIc.back/>Мероприятия</a>
+    <header className="ev-hd">
+      <div className="ev-hd-tags">
+        <span className={"ev-tag "+(past?"reg":"soon")}>{past?`Прошло ${evDate(e)} ${evSpan(e).y}`:(evSoon(e,d.today)||`${evDate(e)} ${evSpan(e).y}`)}</span>
+        {e.organizer&&<span className="ev-tag">{e.organizer}</span>}
+        {e.by_colleague&&<span className="ev-tag">добавлено коллегой</span>}
+        {e.hidden&&<span className="ev-tag warn">убрано из анонсов</span>}</div>
+      <h1>{e.title}</h1>
+      <div className="ev-hd-m">
+        {!past&&<span>{evDate(e)} {evSpan(e).y}</span>}{!past&&(e.place||e.online)&&<i>·</i>}
+        {(e.place||e.online)&&<span>{e.place||"онлайн"}</span>}
+        {e.url&&<>{(e.place||e.online||!past)&&<i>·</i>}<a className="ev-link" href={e.url} target="_blank" rel="noopener noreferrer"
+          onClick={()=>trkEvent({kind:"news_click",page:"events",payload:{url:e.url,source:"events",group:"event_site",title:e.title}})}>страница мероприятия<Ic.ext/></a></>}
+        {e.sources&&e.sources.length>0&&<><i>·</i><span data-tip={e.sources.join(", ")}>{e.sources.length>1?`${e.sources.length} ${plural(e.sources.length,"источник","источника","источников")}`:`источник: ${e.sources[0]}`}</span></>}
+      </div>
+      {e.note&&<p className="ev-hd-n">{e.note}</p>}
+      <div className="ev-acts">
+        <EvMarkBtn e={e} past={past} onChanged={load}/>
+        {past&&<button type="button" className="btn btn-primary" onClick={()=>onShare(e)}>Поделиться итогами</button>}
+        {ppl&&ppl.length>0&&<span className="ev-going"><EvAvatars people={ppl}/>{evPplLine(ppl,past)}</span>}
+        {d.can_manage&&<span className="ev-acts-r">
+          {past&&<button type="button" className="btn btn-ghost btn-sm" disabled={busy==="mat"} onClick={refresh}
+            data-tip="Собрать заново: ссылки из итогов коллег, поиск публикаций, пересказ. Займёт до минуты">{busy==="mat"?"Собираю материалы…":"Обновить материалы"}</button>}
+          <button type="button" className="btn btn-ghost btn-sm" onClick={()=>hide(!e.hidden)}>{e.hidden?"Вернуть в анонсы":"Убрать из анонсов"}</button></span>}
+      </div>
+    </header>
+    <div className="ev-layout">
+      <div>
+        <section className="ev-sec">
+          <div className="ev-sec-h"><h2 className="eyebrow">От коллег</h2><span className="who">рассказ тех, кто был на мероприятии</span></div>
+          {d.docs.length?d.docs.map(x=><EvJournal key={x.id+":"+x.v} d={{...x,event:e}} onEdit={onEdit} onChanged={load} compact/>)
+            :<div className="surface ev-none">{past?<>Итогов от коллег пока нет. <button type="button" className="ev-lnk" onClick={()=>onShare(e)}>Поделиться итогами</button></>
+              :"Итоги появятся после мероприятия — если кто-то из коллег там будет и расскажет."}</div>}
+        </section>
+        {org.length>0&&<section className="ev-sec">
+          <div className="ev-sec-h"><h2 className="eyebrow">Материалы организатора</h2>{e.organizer&&<span className="who">{e.organizer}</span>}</div>
+          <div className="surface ev-mats">{org.map(m=>matRow(m))}</div>
+        </section>}
+        {past&&<section className="ev-sec">
+          <div className="ev-sec-h"><h2 className="eyebrow">Что писали</h2><span className="who">открытые публикации: из итогов коллег и найденные поиском</span></div>
+          {press.length?<div className="surface ev-mats">{shown.map(m=>matRow(m,refN[m.id]))}
+              {press.length>6&&<button type="button" className="ev-more" onClick={()=>setMore(v=>!v)}>{more?"Свернуть":`Ещё ${press.length-6} ${plural(press.length-6,"публикация","публикации","публикаций")}`}</button>}</div>
+            :<div className="surface ev-none">{d.materials_at?"Публикаций о мероприятии не нашлось.":"Публикации ищем на следующий день после мероприятия и ещё раз через неделю."}</div>}
+        </section>}
+        {d.summary&&<section className="ev-sec">
+          <div className="ev-sec-h"><h2 className="eyebrow">Коротко о мероприятии</h2></div>
+          <div className="ev-ai">
+            <div className="ev-ai-h"><span className="ev-aib">ИИ</span><span>Пересказ модели по {d.summary.n} {plural(d.summary.n,"открытой публикации","открытым публикациям","открытым публикациям")}
+              {d.summary.at?` · ${fmtDateMsk(d.summary.at)}`:""} · это не рассказ коллег</span></div>
+            <p>{String(d.summary.text||"").split(/(\[\d{1,2}\])/).map((part,i)=>{ const m=part.match(/^\[(\d{1,2})\]$/);
+              return m?<sup key={i}>{m[1]}</sup>:<React.Fragment key={i}>{part}</React.Fragment>; })}</p>
+            <div className="ev-hint">Номера — публикации из списка «Что писали».</div>
+          </div>
+        </section>}
+      </div>
+      <aside className="ev-aside">
+        <section className="surface ev-card">
+          <h3 className="eyebrow">Как читать страницу</h3>
+          <p><b>От коллег</b> — то, что рассказали люди, которые были на мероприятии. Их имена стоят рядом.</p>
+          <p><b>Материалы организатора</b> — программа, запись, релизы с его сайта.</p>
+          <p><b>Что писали</b> и <b>Коротко</b> — открытые публикации и пересказ, который по ним составила модель. У каждой строки указано, откуда она.</p>
+        </section>
+      </aside>
+    </div>
+  </div>;
+}
+
+// «Пульс» → «Мероприятия»: как читают итоги и как живёт раздел
+function PuEventsSec(){
+  const c=usePu();
+  const {d,err,reload}=usePuData("/api/admin/events");
+  const[open,setOpen]=useState(null);
+  if(err&&!d)return <div className="pu2-card pu2-c12"><PuLoadErr onRetry={reload}>Не удалось загрузить раздел.</PuLoadErr></div>;
+  if(!d)return <div className="pu2-card pu2-c12"><Skel h={120}/></div>;
+  const ev=d.events||{}, mk=d.marks||{}, docs=d.docs||[];
+  const bad=(d.sites||[]).filter(s=>s.error);
+  return <div className="pu2-grid">
+    <PuKpi label="Итогов от коллег" value={puNum(docs.filter(x=>x.status==="published").length)} sub={`на главной сейчас: ${docs.filter(x=>x.on_front).length}`}/>
+    <PuKpi label="Открыли итоги" value={puNum(docs.reduce((a,x)=>a+x.opened,0))} unit=" чел." sub={`скачали: ${docs.reduce((a,x)=>a+x.downloaded,0)}`} tip="Сумма по документам: один человек считается у каждого документа один раз"/>
+    <PuKpi label="Анонсов по теме" value={puNum(ev.topical)} sub={`всего предстоящих: ${puNum(ev.upcoming)} · добавили коллеги: ${puNum(ev.by_colleagues)}`}/>
+    <PuKpi label="Отметки «Пойду» и участия" value={puNum((+mk.going||0)+(+mk.was||0))} sub={`человек: ${puNum(mk.people)}`}/>
+    <PuCard title="Итоги от коллег" meta="кто открыл, дочитал до середины, скачал, перешёл по ссылкам" flush>
+      {docs.length?<div className="pu2-tw"><table className="pu2-tbl">
+        <thead><tr><th className="pu2-l">Документ</th><th className="pu2-l">Мероприятие</th><th>Открыли</th><th>До середины</th><th>До конца</th><th>Скачали</th><th>Переходы по ссылкам</th><th className="pu2-l">Опубликован</th></tr></thead>
+        <tbody>{docs.map(x=><React.Fragment key={x.id}>
+          <tr>
+            <td className="pu2-l">{c.isOwner&&x.people&&x.people.length?<button type="button" className="ev-lnk" aria-expanded={open===x.id} onClick={()=>setOpen(open===x.id?null:x.id)}>{x.title}</button>
+              :<a className="ev-lnk" href={`#events?doc=${x.id}`}>{x.title}</a>}
+              {x.status!=="published"&&<span className="pu2-note"> · снят с публикации</span>}{x.on_front&&<span className="pu2-note"> · на главной</span>}</td>
+            <td className="pu2-l">{x.event}</td><td>{puNum(x.opened)}</td>
+            <td>{x.pages?puNum(x.read_half):"—"}</td><td>{x.pages?puNum(x.read_all):"—"}</td>
+            <td>{puNum(x.downloaded)}</td><td>{puNum(x.link_clicks)}</td>
+            <td className="pu2-l">{x.published_at?fmtDateMsk(x.published_at):"—"}{x.mailed_on?" · в письме "+x.mailed_on.slice(8,10)+"."+x.mailed_on.slice(5,7):""}</td>
+          </tr>
+          {open===x.id&&<tr><td colSpan={8} className="pu2-l"><div className="pu2-ev-ppl">{(x.people||[]).map((p,i)=><span key={i}>{p.name}
+            <small>{p.max_page?` до стр. ${p.max_page}`:""}{p.down?" · файл скачан":""}</small></span>)}</div></td></tr>}
+        </React.Fragment>)}</tbody></table></div>
+      :<p className="pu2-note" style={{padding:"14px 18px"}}>Итогов пока нет.</p>}
+    </PuCard>
+    <PuCard title="Сбор анонсов" meta={d.collected_at?`последний проход ${fmtDateMsk(d.collected_at)}`:"ещё не было"} flush>
+      <div className="pu2-tw"><table className="pu2-tbl"><thead><tr><th className="pu2-l">Сайт</th><th>Найдено мероприятий</th><th className="pu2-l">Состояние</th></tr></thead>
+        <tbody>{(d.sites||[]).map((s,i)=><tr key={i}><td className="pu2-l">{s.label}</td><td>{s.found!=null?puNum(s.found):"—"}</td>
+          <td className="pu2-l">{s.error?<span className="pu2-bad">не прочитан: {s.error}</span>:s.ok_at?`прочитан ${fmtDateMsk(s.ok_at)}`:"ещё не читали"}</td></tr>)}</tbody></table></div>
+      {bad.length>0&&<p className="pu2-note" style={{padding:"10px 18px"}}>Сайт не прочитан — в анонсах остаётся то, что собрано раньше; повтор при следующем проходе.</p>}
+    </PuCard>
+  </div>;
+}
+
 function EventsPage({params}){
   const[data,setData]=useState(null);
   const[err,setErr]=useState(null);
@@ -3402,11 +3599,19 @@ function EventsPage({params}){
   // раздел остаётся смонтированным, когда скрыт (params приходит пустым) — помним последний адрес
   const last=useRef({}); if(params)last.current=params; const prm=last.current||{};
   const docId=/^\d+$/.test(prm.doc||"")?+prm.doc:null;
+  const evId=/^\d+$/.test(prm.e||"")?+prm.e:null;
+  const[shareEv,setShareEv]=useState(null);    // мероприятие, выбранное заранее (страница мероприятия, напоминание)
   const tab=(prm.tab==="results"||(docId&&prm.tab!=="announce"))?"results":"announce";
   const load=useCallback(()=>apiFetch("/api/events").then(d=>{setData(d);setErr(null);})
     .catch(e=>setErr(String(e&&e.message||e))),[]);
   useEffect(()=>{load();},[load]);
-  const closeDoc=()=>{ location.hash="#events?tab=results"; };
+  // «#events?share=12» из напоминания: открыть форму с уже выбранным мероприятием
+  useEffect(()=>{ if(!data||!/^\d+$/.test(prm.share||""))return;
+    const e=(data.pick||[]).find(x=>x.id===+prm.share);
+    setShareEv(e||null); setShare(true);
+    try{ history.replaceState(null,"","#events?tab=results"); }catch{} },[data,prm.share]);
+  const closeDoc=()=>{ location.hash=evId?`#events?e=${evId}`:"#events?tab=results"; };
+  const openShare=(e)=>{ setShareEv(e?{id:e.id,title:e.title,starts_on:e.starts_on,ends_on:e.ends_on,organizer:e.organizer,place:e.place}:null); setShare(true); };
   if(err&&!data)return <ErrState msg={err}/>;
   if(!data)return <LoadingPage/>;
   const up=data.upcoming||[], docs=data.docs||[], past=data.past||[];
@@ -3418,14 +3623,21 @@ function EventsPage({params}){
     let g=groups.find(x=>x.k===k); if(!g){ g={k,lab,items:[]}; groups.push(g); } g.items.push(e); });
   const sitesOk=(data.sites||[]).filter(s=>s.ok_at&&!s.error);
   const sitesBad=(data.sites||[]).filter(s=>s.error);
-  const at=data.collected_at?fmtDateMsk(data.collected_at):"";
+  const overlays=<>
+    {docId&&<OverlayBoundary name="event-doc" onClose={closeDoc}><EvReader docId={docId} startPage={+prm.p||1} onClose={closeDoc}/></OverlayBoundary>}
+    {edit&&<OverlayBoundary name="event-edit" onClose={()=>setEdit(null)}><EvEdit key={edit.id} d={edit} onClose={()=>setEdit(null)} onSaved={load}/></OverlayBoundary>}
+    {share&&<OverlayBoundary name="event-share" onClose={()=>setShare(false)}><EvShare pick={data.pick} canFront={!!data.can_front} meName={me&&me.name} initEvent={shareEv}
+      onClose={()=>{setShare(false);setShareEv(null);}} onSaved={()=>{ load(); location.hash="#events?tab=results"; }}/></OverlayBoundary>}
+    {propose&&<OverlayBoundary name="event-propose" onClose={()=>setPropose(false)}><EvPropose onClose={()=>setPropose(false)} onSaved={load}/></OverlayBoundary>}
+  </>;
+  if(evId&&!docId)return <><EvEventPage key={evId} id={evId} onShare={openShare} onEdit={setEdit}/>{overlays}</>;
   return <div className="fade-in evp">
     <div className="fy-seg-mob"><OvSeg page="events"/></div>
     <PageHead eyebrow="Новостные обзоры" title="Мероприятия"
       meta="Отраслевые конференции, форумы и вебинары: что впереди и что рассказали коллеги, которые там были."
       actions={<>
         <button type="button" className="btn btn-ghost" onClick={()=>setPropose(true)}>Предложить мероприятие</button>
-        <button type="button" className="btn btn-primary" onClick={()=>setShare(true)}>Поделиться итогами</button></>}/>
+        <button type="button" className="btn btn-primary" onClick={()=>openShare(null)}>Поделиться итогами</button></>}/>
     <div className="ev-bar">
       <div className="ptabs" role="tablist" aria-label="Мероприятия">
         <a role="tab" aria-selected={tab==="announce"} className={"ptab"+(tab==="announce"?" on":"")} href="#events">Анонсы <span className="ptab-n">{topical.length}</span></a>
@@ -3440,7 +3652,7 @@ function EventsPage({params}){
       <div>
         {groups.length?groups.map(g=><React.Fragment key={g.k}>
           <div className="ev-month"><h2 className="eyebrow">{g.lab}</h2><span className="n">{g.items.length}</span></div>
-          <div className="surface ev-list">{g.items.map(e=><EvRow key={e.id} e={e} today={data.today}/>)}</div>
+          <div className="surface ev-list">{g.items.map(e=><EvRow key={e.id} e={e} today={data.today} onChanged={load}/>)}</div>
         </React.Fragment>)
         :<EmptyState title="Анонсов пока нет" text={data.collected_at?"На сайтах организаторов ближайших мероприятий по теме не нашлось.":"Первый сбор с сайтов организаторов ещё не прошёл."}/>}
         {groups.length>0&&!all&&up.length>topical.length&&<p className="ev-hint ev-foot-n">Показаны мероприятия по теме розничного аудита. Ещё {up.length-topical.length} — под переключателем «Все».</p>}
@@ -3449,7 +3661,7 @@ function EventsPage({params}){
         {docs[0]&&<section className="surface ev-card">
           <h3 className="eyebrow">Свежие итоги от коллег</h3>
           <a className="ev-mini" href={evDocUrl(docs[0].id)}>
-            <span className="ev-cover"><img src={`/api/events/doc/${docs[0].id}/page/1?t=1&v=${docs[0].v}`} alt="" loading="lazy"/><span className="pg">{docs[0].pages} стр.</span></span>
+            <EvCover d={docs[0]} thumb/>
             <span><span className="ev-mini-t">{docs[0].title}</span>
               <span className="ev-meta">{docs[0].event&&docs[0].event.starts_on?<><span>{evDate(docs[0].event)}</span><i>·</i></>:null}<span>{evWho(docs[0].authors)}</span></span></span>
           </a>
@@ -3473,15 +3685,11 @@ function EventsPage({params}){
           :<EmptyState title="Итогов пока нет" text="Здесь появятся журналы и отчёты коллег о мероприятиях, на которых они были. Были на мероприятии — нажмите «Поделиться итогами»."/>}
       </section>
       {past.length>0&&<section className="ev-sec ev-past">
-        <div className="ev-sec-h"><h2 className="eyebrow">Прошли недавно</h2><span className="who">итогов от коллег пока нет — если вы там были, <button type="button" className="ev-lnk" onClick={()=>setShare(true)}>поделитесь</button></span></div>
-        <div className="surface ev-list">{past.slice(0,12).map(e=><EvRow key={e.id} e={e} today={data.today} past/>)}</div>
+        <div className="ev-sec-h"><h2 className="eyebrow">Прошли недавно</h2><span className="who">итогов от коллег пока нет — если вы там были, <button type="button" className="ev-lnk" onClick={()=>openShare(null)}>поделитесь</button></span></div>
+        <div className="surface ev-list">{past.slice(0,12).map(e=><EvRow key={e.id} e={e} today={data.today} past onChanged={load}/>)}</div>
       </section>}
     </>}
-    {docId&&<OverlayBoundary name="event-doc" onClose={closeDoc}><EvReader docId={docId} startPage={+prm.p||1} onClose={closeDoc}/></OverlayBoundary>}
-    {edit&&<OverlayBoundary name="event-edit" onClose={()=>setEdit(null)}><EvEdit key={edit.id} d={edit} onClose={()=>setEdit(null)} onSaved={load}/></OverlayBoundary>}
-    {share&&<OverlayBoundary name="event-share" onClose={()=>setShare(false)}><EvShare pick={data.pick} canFront={!!data.can_front} meName={me&&me.name}
-      onClose={()=>setShare(false)} onSaved={()=>{ load(); location.hash="#events?tab=results"; }}/></OverlayBoundary>}
-    {propose&&<OverlayBoundary name="event-propose" onClose={()=>setPropose(false)}><EvPropose onClose={()=>setPropose(false)} onSaved={load}/></OverlayBoundary>}
+    {overlays}
   </div>;
 }
 
@@ -8601,6 +8809,7 @@ function ChartCanvas({spec, sources}){
 
 // ─── ToolsTimeline (для quick-mode) — без emoji, monospace lineage ────────
 const TOOL_LABELS = {
+  event_reports:"Итоги мероприятий",
   get_market_offers:    "Рынок предложений",
   get_sber_vs_market:   "Сбер vs рынок",
   get_reviews_analysis: "Анализ отзывов",
@@ -14623,11 +14832,11 @@ const ocDate=(s)=>s?new Date(s).toLocaleDateString("ru",{day:"2-digit",month:"2-
 // #pulse?tab=ai) и сохранённый выбор в localStorage живут дольше старого интерфейса
 // «Сеть ВСП» — только владельцу (PU2_OWNER): раздел «Аудит сети ВСП» в закрытом доступе
 const PU2_SECTIONS=[["overview","Сводка"],["people","Люди"],["quality","Качество ИИ"],
-  ["inbox","Обращения"],["systems","Системы"],["results","Итоги"],["vsp","Сеть ВСП"]];
+  ["inbox","Обращения"],["systems","Системы"],["results","Итоги"],["events","Мероприятия"],["vsp","Сеть ВСП"]];
 const PU2_OWNER=new Set(["vsp"]);
 const PU_ALIAS={people:"people",outcomes:"results",reach:"results",reports:"quality",ai:"quality",
   inbox:"inbox",data:"systems",tech:"systems",overview:"overview",quality:"quality",systems:"systems",results:"results",
-  vsp:"vsp"};
+  vsp:"vsp",events:"events"};
 const puSection=(k)=>PU_ALIAS[String(k||"")]||"overview";
 // службы ленты состояния — в этом порядке и в «Сводке», и в «Системах»
 const PU_SYS=[["server","Сайт и сервер"],["digest","Ежедневный выпуск"],["reviews","Площадки отзывов"],
@@ -18662,7 +18871,7 @@ function PulsePage({params}){
   const countNote=meOn?(hiddenN>0?`Считаются все, включая вас, кроме ${hidTxt}`:"Считаются все, включая вас")
     :(hiddenN>0?`Считаются коллеги: без вас и без ${hidTxt}`:"Считаются коллеги: без вас");
   const Sec=(PU2_OWNER.has(section)&&!own?null:{overview:PuOverview,people:PuPeopleSec,quality:PuQualitySec,inbox:PuInboxSec,
-    systems:PuSystemsSec,results:PuResultsSec,vsp:PuVspSec}[section])||PuOverview;
+    systems:PuSystemsSec,results:PuResultsSec,vsp:PuVspSec,events:PuEventsSec}[section])||PuOverview;
   const palPick=(it)=>{ if(it.go) go(it.go); else if(it.person) openPerson(it.person);
     else if(it.ticket) openTicket(it.ticket); else if(it.report) openReport(it.report); };
 

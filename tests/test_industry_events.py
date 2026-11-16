@@ -182,3 +182,81 @@ def test_pending_notice_and_new_event_fields():
                 {"title": "Форум «Пример»", "starts_on": date(2026, 12, 1), "url": "ftp://x"}):
         with pytest.raises(E.DocError):
             E.add_event(added_by="u", **bad)
+
+
+PROFB = """
+<h2 itemprop="name"> <a href="/calendar/5687-cx" itemprop="url"> 9 декабря 2026 года в Quattro Space состоится форум CX Fintech Day</a> </h2>
+<div class="introtext"><p>9 декабря 2026 года в Quattro Space состоится форум CX Fintech Day, посвященный клиентскому опыту.</p></div>
+<h2 itemprop="name"> <a href="/calendar/5659-crm" itemprop="url"> Форум финансовых компаний по развитию CRM систем «CRM В ФИНАНСАХ 2026»: Как превратить CRM в финансовой компании в драйвер роста и не потерять клиента</a> </h2>
+<div class="introtext"><p>3-4 декабря в Москве состоится IX Всероссийский Форум финансовых компаний.</p></div>
+<h2 itemprop="name"> <a href="/calendar/5655-edo" itemprop="url"> Международный Форум ЭДО состоится 3 декабря в Москве</a> </h2>
+<div class="introtext"><p>3 декабря 2026 года в Москве состоится ключевое отраслевое событие.</p></div>
+<h2 itemprop="name"> <a href="/calendar/1-news" itemprop="url"> Заметка без даты мероприятия</a> </h2>
+<div class="introtext"><p>Текст без даты в начале.</p></div>
+"""
+
+MOEX = """
+<table><tbody>
+<tr><td height="26">17 ноября 2026 г.</td><td>Москва, Россия</td><td>акции, облигации</td><td><a href="https://example.org/f?x=1">Форум «Рынок ценных бумаг»</a></td><td>Организатор</td></tr>
+<tr><td>3 декабря 2026 г.</td><td>Москва, Россия</td><td>акции</td><td>Финансовый рынок. Итоги</td><td>Издание</td></tr>
+<tr><td>30.01.2025</td><td>очно</td><td>ESG</td><td>Архивная строка</td><td>MOEX</td></tr>
+</tbody></table>
+"""
+
+CFO = """
+<div class="card card--centered"><div class="card-wrapper"><a href="/meropriyatiya/x/" class="card-title"> 1. Круглый стол «Клиентский сервис в банке» </a></div>
+<p class="card-date">17 ноября 2026 года Онлайн</p></div>
+<div class="card card--centered"><div class="card-wrapper"><a href="/meropriyatiya/y/" class="card-title"> 2. Форум финансовых директоров фармацевтического бизнеса </a></div>
+<p class="card-date">19-20 ноября 2026 года Москва</p></div>
+"""
+
+JSONLD = """
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"Event","name":"Банковский форум о платежах",
+ "startDate":"2026-12-08T00:00:00","endDate":"2026-12-08T23:59:59","url":"https://expo.example/e1/",
+ "location":{"@type":"Place","name":"Москва","address":{"@type":"PostalAddress","addressLocality":"Москва","addressCountry":"RU"}}}</script>
+<script type="application/ld+json">{"@type":"Event","name":"Banking Week","startDate":"2026-11-16","endDate":"2026-11-20",
+ "url":"https://expo.example/e2/","location":{"@type":"Place","address":{"addressLocality":"Лондон","addressCountry":"GB"}}}</script>
+<script type="application/ld+json">{не json</script>
+"""
+
+
+def test_more_sites():
+    pb = es.parse_profbanking(PROFB, "https://www.profbanking.com/news/126-calendar", TODAY)
+    assert [(i["title"], i["starts_on"], i["ends_on"]) for i in pb] == [
+        ("Форум CX Fintech Day", date(2026, 12, 9), date(2026, 12, 9)),
+        ("Форум финансовых компаний по развитию CRM систем «CRM В ФИНАНСАХ 2026»", date(2026, 12, 3), date(2026, 12, 4)),
+        ("Международный Форум ЭДО", date(2026, 12, 3), date(2026, 12, 3))]          # заметка без даты не берётся
+    assert pb[1]["place"] == "Москва" and pb[0]["url"].endswith("/calendar/5687-cx")
+    mx = es.parse_moex(MOEX, "https://www.moex.com/a8915", TODAY)
+    assert len(mx) == 2 and mx[0]["url"] == "https://example.org/f" and mx[0]["place"] == "Москва"   # архив цифрами не берём
+    assert mx[0]["organizer"] == "Организатор" and not mx[0]["topical"]                              # ценные бумаги — не по теме
+    cf = es.parse_cfo(CFO, "https://www.cfo-russia.ru/meropriyatiya/conference2026.php", TODAY)
+    assert cf[0]["title"] == "Круглый стол «Клиентский сервис в банке»" and cf[0]["online"] and cf[0]["topical"]
+    assert (cf[1]["starts_on"], cf[1]["ends_on"], cf[1]["place"]) == (date(2026, 11, 19), date(2026, 11, 20), "Москва")
+    jl = es.parse_jsonld(JSONLD, "https://expo.example/", TODAY)
+    assert [i["title"] for i in jl] == ["Банковский форум о платежах"]                              # зарубежное пропущено
+
+
+def test_organizer_materials_and_office_files():
+    import pytest
+
+    from bank_audit.web import events as E
+    n = es.norm_title("Конференция «Фокус на клиента»")
+    assert E._is_organizer("www.cbr.ru".removeprefix("www."), "cbr.ru", n)
+    assert E._is_organizer("vkvideo.ru", "cbr.ru", n)                              # запись трансляции
+    assert E._is_organizer("xn--80aaolibhnfc8atel.xn--p1ai", "cbr.ru", n)          # сайт мероприятия: название в адресе
+    assert not E._is_organizer("kommersant.ru", "cbr.ru", n)
+    assert E.file_type(b"%PDF-1.7 ...", "x.bin") == "pdf" and E.file_type(b"PK\x03\x04", "Отчёт.DOCX") == "docx"
+    for data, name in ((b"PK\x03\x04", "x.zip"), (b"\xd0\xcf\x11\xe0", "old.doc"), (b"hello", "x.pdf")):
+        with pytest.raises(E.DocError):
+            E.file_type(data, name)
+    with pytest.raises(E.DocError):                                                # архив с расширением .docx, но не Word
+        E.read_office(b"PK\x03\x04 not a real file", "docx")
+    assert notices.KIND_GROUP["event_ask"] == "events" and "event_ask" in notices.NO_MAIL
+    assert notices.title_of("event_ask", {"event": "Форум"}) == "Вы собирались на «Форум» — поделитесь итогами с коллегами"
+
+
+def test_assistant_tool_is_declared():
+    from bank_audit.ai import agent_tools as T
+    spec = next(s for s in T.TOOLS if s.name == "event_reports")
+    assert "рассказ коллег" in spec.description and spec.fn is T.tool_event_reports

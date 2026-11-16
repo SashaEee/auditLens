@@ -1595,6 +1595,7 @@ async def events_doc_new(body: EventDocNew, user: CurrentUser = Depends(get_curr
     except events.DocError as e:
         raise HTTPException(400, str(e))
     events.unstage(user.username, body.token)
+    asyncio.get_running_loop().create_task(asyncio.to_thread(_events_materials_bg, event_id, True))
     if front:
         events.announce(r["doc_id"], user.username)
     else:
@@ -1618,6 +1619,91 @@ def events_doc_front(doc_id: int, user: CurrentUser = Depends(get_current_user))
         raise HTTPException(404, "документ не найден")
     events.show_on_front(doc_id)
     return {"ok": True, "notified": events.announce(doc_id, owner)}
+
+
+class EventMark(BaseModel):
+    role: str = "going"            # going — собираюсь пойти, was — участвовал
+    on: bool = True
+
+
+@app.get("/api/events/item/{event_id}")
+def events_item(event_id: int, user: CurrentUser = Depends(get_current_user)):
+    """Страница мероприятия: итоги коллег, материалы организатора, публикации, пересказ модели."""
+    from . import events
+    try:
+        d = events.event_page(event_id, user.username, telemetry.is_admin(user.username))
+    except Exception:  # noqa: BLE001
+        log.warning("events: страница мероприятия не собрана", exc_info=True)
+        raise HTTPException(503, "Страница временно недоступна")
+    if not d:
+        raise HTTPException(404, "мероприятие не найдено")
+    return d
+
+
+@app.post("/api/events/item/{event_id}/mark")
+def events_item_mark(event_id: int, body: EventMark, user: CurrentUser = Depends(get_current_user)):
+    """«Пойду» до мероприятия, «участвовал» — после: коллеги видят имя рядом с мероприятием."""
+    from . import events
+    try:
+        events.mark(event_id, user.username, body.role, body.on)
+    except events.DocError as e:
+        raise HTTPException(400, str(e))
+    try:
+        userdata.log_event(user.username, "event_mark", {"event_id": event_id, "role": body.role, "on": body.on})
+    except Exception:  # noqa: BLE001
+        pass
+    return {"ok": True}
+
+
+class EventFlag(BaseModel):
+    on: bool = True
+
+
+@app.post("/api/events/item/{event_id}/hide")
+def events_item_hide(event_id: int, body: EventFlag, user: CurrentUser = Depends(get_current_user)):
+    """Владелец сервиса убирает мероприятие из анонсов или возвращает."""
+    from . import events
+    if not telemetry.is_admin(user.username):
+        raise HTTPException(403, "admin only")
+    events.hide_event(event_id, user.username, body.on)
+    return {"ok": True}
+
+
+@app.post("/api/events/item/{event_id}/materials")
+async def events_item_materials(event_id: int, user: CurrentUser = Depends(get_current_user)):
+    """Владелец сервиса: собрать материалы мероприятия заново (ссылки из итогов, поиск, пересказ).
+    Работа идёт в фоне — страница перечитывает себя сама."""
+    from . import events
+    if not telemetry.is_admin(user.username):
+        raise HTTPException(403, "admin only")
+    asyncio.get_running_loop().create_task(asyncio.to_thread(_events_materials_bg, event_id, True))
+    return {"ok": True}
+
+
+@app.post("/api/events/material/{material_id}/hide")
+def events_material_hide(material_id: int, user: CurrentUser = Depends(get_current_user)):
+    from . import events
+    if not telemetry.is_admin(user.username):
+        raise HTTPException(403, "admin only")
+    events.hide_material(material_id)
+    return {"ok": True}
+
+
+def _events_materials_bg(event_id: int, search: bool) -> None:
+    from . import events
+    try:
+        log.info("[events] материалы мероприятия %s: %s", event_id, events.build_materials(event_id, search=search))
+    except Exception:  # noqa: BLE001 — материалы не обязательны: страница живёт и без них
+        log.warning("[events] материалы мероприятия %s не собраны", event_id, exc_info=True)
+
+
+@app.get("/api/admin/events")
+def admin_events(user: CurrentUser = Depends(get_current_user)):
+    """«Пульс» → «Мероприятия»: кто открывал итоги, до какой страницы дочитал, сколько скачали."""
+    from . import events
+    if not telemetry.can_pulse(user.username):
+        raise HTTPException(403, "admin only")
+    return events.pulse(names=telemetry.is_admin(user.username))
 
 
 class EventDocEdit(BaseModel):
@@ -1678,6 +1764,9 @@ async def events_doc_replace(doc_id: int, request: Request, up: str, i: int, of:
     except Exception:  # noqa: BLE001
         pass
     log.info("[events] файл документа %s заменён: %s стр.", doc_id, r["pages"])
+    ev_id = events.doc_event(doc_id)
+    if ev_id:
+        asyncio.get_running_loop().create_task(asyncio.to_thread(_events_materials_bg, ev_id, False))
     return {"ok": True, "done": True, "doc": events.doc_meta(doc_id, admin, user.username)}
 
 
@@ -1707,8 +1796,8 @@ def events_doc_file(doc_id: int, user: CurrentUser = Depends(get_current_user)):
         userdata.log_event(user.username, "event_doc_download", {"doc_id": doc_id})
     except Exception:  # noqa: BLE001 — журнал не мешает скачиванию
         pass
-    return Response(content=f["data"], media_type="application/pdf", headers={
-        "Content-Disposition": f"attachment; filename=\"auditlens.pdf\"; filename*=UTF-8''{_quote(f['name'])}",
+    return Response(content=f["data"], media_type=f["mime"], headers={
+        "Content-Disposition": f"attachment; filename=\"auditlens.{f['ftype']}\"; filename*=UTF-8''{_quote(f['name'])}",
         "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"})
 
 

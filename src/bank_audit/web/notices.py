@@ -55,7 +55,7 @@ KIND_GROUP = {
     "ticket": "inbox",
     "watch_signal": "watch",
     "vsp_wave": "vsp",
-    "event_doc": "events",
+    "event_doc": "events", "event_ask": "events",
     "team_ticket": "team", "team_ai_minus": "team", "team_slice": "team",
 }
 # «Не следить за делом» глушит эти; упоминания, ответы и доступ — нет
@@ -68,7 +68,7 @@ _SAME_ACTOR = {"case_items"}                   # склеиваются толь
 # только в колокольчике, письмом не уходят: раздел в закрытой бете, содержание — не для почты
 # итог прогона помощника — тоже только здесь: это напоминание тому, кто вернулся в сервис
 # итоги мероприятия от коллег — тоже: они идут блоком в письмо «Выпуск дня» (web/events.brief_docs)
-NO_MAIL = {"vsp_wave", "ai_ready", "ai_cut", "event_doc"}
+NO_MAIL = {"vsp_wave", "ai_ready", "ai_cut", "event_doc", "event_ask"}
 KEEP_DAYS = 90
 LIST_LIMIT = 60
 
@@ -181,6 +181,8 @@ def title_of(kind: str, ref: dict, count: int = 1) -> str:
     if kind == "vsp_wave":
         head = "новый способ действия" if ref.get("status") == "new" else "растёт способ действия"
         return f"Аудит сети ВСП — {head}: «{_q(ref.get('name'))}»" + (f" ({_q(ref['accent'])})" if ref.get("accent") else "")
+    if kind == "event_ask":
+        return f"Вы собирались на «{_q(ref.get('event'))}» — поделитесь итогами с коллегами"
     if kind == "event_doc":
         if ref.get("pending"):          # владельцу: решить, показывать ли на главной
             return f"Новые итоги мероприятия ждут показа на главной: «{_q(ref.get('title'))}»"

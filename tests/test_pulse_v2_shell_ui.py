@@ -367,7 +367,7 @@ def test_every_tab_renders_without_hscroll(browser, width, dark):
 
 
 # ── оболочка v2 (CONTRACT §1, §3, §4, §10) ───────────────────────────────────
-V2_TABS = ["Сводка", "Люди", "Качество ИИ", "Обращения", "Системы", "Итоги"]
+V2_TABS = ["Сводка", "Люди", "Качество ИИ", "Обращения", "Системы", "Итоги", "Мероприятия"]   # «Мероприятия» — с 16.11
 V2_OWNER_TABS = V2_TABS + ["Сеть ВСП"]        # «Сеть ВСП» (11.11) — только владельцу, последней
 
 
@@ -447,7 +447,7 @@ def test_v2_tabs_keyboard_and_address(browser):
     assert page.evaluate("localStorage.getItem('al-pulse-tab')") == "systems"
     # у выбранной вкладки tabIndex 0, у остальных −1 (одна точка табуляции)
     assert page.evaluate("""() => [...document.querySelectorAll('[data-page="pulse"] [role=tab]')]
-        .map(b => b.tabIndex).join(',')""") == "-1,-1,-1,-1,0,-1,-1"
+        .map(b => b.tabIndex).join(',')""") == "-1,-1,-1,-1,0,-1,-1,-1"
     assert_page_ok(page)
     page.context.close()
 

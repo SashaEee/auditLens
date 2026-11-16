@@ -1,4 +1,4 @@
-// Собрано из app.jsx (sha256 9c34ed6a59fc41a78f06f2838669f3e79e72e8c31856694fb9b1fada23684c78): scripts/build_frontend.js. Правьте .jsx, не этот файл.
+// Собрано из app.jsx (sha256 92f577d0833564b4af8b3c856c51e4ed5673dcb91d16faf9f842e0c117faf2eb): scripts/build_frontend.js. Правьте .jsx, не этот файл.
 function _extends() { return _extends = Object.assign ? Object.assign.bind() : function (n) { for (var e = 1; e < arguments.length; e++) { var t = arguments[e]; for (var r in t) ({}).hasOwnProperty.call(t, r) && (n[r] = t[r]); } return n; }, _extends.apply(null, arguments); }
 /* global React, ReactDOM */
 const {
@@ -6217,27 +6217,21 @@ function EvNews({
 function EvRow({
   e,
   today,
-  past
+  past,
+  onChanged
 }) {
   const s = evSpan(e),
     soon = past ? null : evSoon(e, today);
   const meta = [e.organizer, e.place || (e.online ? "онлайн" : "")].filter(Boolean);
   const n = (e.sources || []).length;
   const from = e.by_colleague ? "добавлено коллегой" : n > 1 ? `${n} ${plural(n, "источник", "источника", "источников")}` : e.sources[0] && e.sources[0] !== e.organizer ? e.sources[0] : "сайт организатора";
+  const ppl = past ? e.was : e.going;
   return /*#__PURE__*/React.createElement("a", {
-    className: "ev-row",
-    href: e.url || undefined,
-    target: "_blank",
-    rel: "noopener noreferrer",
-    onClick: () => trkEvent({
-      kind: "news_click",
-      page: "events",
-      payload: {
-        url: e.url,
-        source: "events",
-        group: past ? "past" : "upcoming",
-        title: e.title
-      }
+    className: "ev-row" + (e.hidden ? " hid" : ""),
+    href: `#events?e=${e.id}`,
+    onClick: () => evTrk("event_open", {
+      event: e.id,
+      from: past ? "past" : "upcoming"
     })
   }, past ? /*#__PURE__*/React.createElement("span", {
     className: "ev-pd"
@@ -6253,7 +6247,9 @@ function EvRow({
     className: "ev-t"
   }, e.title, soon && /*#__PURE__*/React.createElement("span", {
     className: "ev-tag soon"
-  }, soon)), /*#__PURE__*/React.createElement("div", {
+  }, soon), e.hidden && /*#__PURE__*/React.createElement("span", {
+    className: "ev-tag warn"
+  }, "\u0443\u0431\u0440\u0430\u043D\u043E \u0438\u0437 \u0430\u043D\u043E\u043D\u0441\u043E\u0432")), /*#__PURE__*/React.createElement("div", {
     className: "ev-meta"
   }, meta.map((x, i) => /*#__PURE__*/React.createElement(React.Fragment, {
     key: i
@@ -6263,7 +6259,19 @@ function EvRow({
     className: "ev-note"
   }, e.note)), /*#__PURE__*/React.createElement("div", {
     className: "ev-side"
-  }, /*#__PURE__*/React.createElement(Ic.ext, null)));
+  }, ppl && ppl.length > 0 && /*#__PURE__*/React.createElement("span", {
+    className: "ev-going",
+    "data-tip": ppl.map(p => p.name).join(", ")
+  }, /*#__PURE__*/React.createElement(EvAvatars, {
+    people: ppl
+  }), /*#__PURE__*/React.createElement("span", {
+    className: "ev-going-t"
+  }, past ? `из коллег: ${ppl.length}` : `${ppl.length === 1 ? "идёт" : "идут"}: ${ppl.length}`)), /*#__PURE__*/React.createElement(EvMarkBtn, {
+    e: e,
+    past: past,
+    onChanged: onChanged,
+    sm: true
+  })));
 }
 
 // Карточка итогов: обложка, кто делится, о чём, действия
@@ -6271,7 +6279,8 @@ function EvJournal({
   d,
   onEdit,
   onChanged,
-  canFront
+  canFront,
+  compact
 }) {
   const e = d.event || {},
     open = evDocUrl(d.id),
@@ -6307,19 +6316,14 @@ function EvJournal({
     });
     onChanged && onChanged();
   }).catch(() => {});
+  const pdf = evIsPdf(d),
+    file = `/api/events/doc/${d.id}/file`;
   return /*#__PURE__*/React.createElement("article", {
-    className: "surface ev-j" + (d.withdrawn ? " off" : "")
-  }, /*#__PURE__*/React.createElement("a", {
-    className: "ev-cover",
-    href: open,
-    "aria-label": `Читать: ${d.title}`
-  }, /*#__PURE__*/React.createElement("img", {
-    src: `/api/events/doc/${d.id}/page/1?v=${d.v}`,
-    alt: "",
-    loading: "lazy"
-  }), /*#__PURE__*/React.createElement("span", {
-    className: "pg"
-  }, d.pages, " \u0441\u0442\u0440.")), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
+    className: "surface ev-j" + (d.withdrawn ? " off" : "") + (compact ? " sm" : "")
+  }, /*#__PURE__*/React.createElement(EvCover, {
+    d: d,
+    href: pdf ? open : file
+  }), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
     className: "ev-j-eb"
   }, /*#__PURE__*/React.createElement("span", {
     className: "ev-tag reg"
@@ -6329,11 +6333,15 @@ function EvJournal({
   }, "\u0421\u043D\u044F\u0442\u043E \u0441 \u043F\u0443\u0431\u043B\u0438\u043A\u0430\u0446\u0438\u0438"), !d.withdrawn && d.pending && d.can_edit && /*#__PURE__*/React.createElement("span", {
     className: "ev-tag",
     "data-tip": "\u0412 \u0440\u0430\u0437\u0434\u0435\u043B\u0435 \u0438\u0442\u043E\u0433\u0438 \u0432\u0438\u0434\u043D\u044B \u0432\u0441\u0435\u043C. \u041D\u0430 \u0433\u043B\u0430\u0432\u043D\u043E\u0439 \u0441\u0442\u0440\u0430\u043D\u0438\u0446\u0435 \u0438 \u0432 \u0440\u0430\u0441\u0441\u044B\u043B\u043A\u0435 \u043E\u043D\u0438 \u043F\u043E\u044F\u0432\u044F\u0442\u0441\u044F \u043F\u043E\u0441\u043B\u0435 \u043F\u043E\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0435\u043D\u0438\u044F \u0432\u043B\u0430\u0434\u0435\u043B\u044C\u0446\u0430 \u0441\u0435\u0440\u0432\u0438\u0441\u0430."
-  }, "\u043D\u0430 \u0433\u043B\u0430\u0432\u043D\u043E\u0439 \u2014 \u043F\u043E\u0441\u043B\u0435 \u043F\u043E\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0435\u043D\u0438\u044F"), e.title && /*#__PURE__*/React.createElement("span", null, e.title), e.starts_on && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("i", null, "\xB7"), /*#__PURE__*/React.createElement("span", null, evDate(e), " ", evSpan(e).y)), e.place && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("i", null, "\xB7"), /*#__PURE__*/React.createElement("span", null, e.place))), /*#__PURE__*/React.createElement("h3", {
+  }, "\u043D\u0430 \u0433\u043B\u0430\u0432\u043D\u043E\u0439 \u2014 \u043F\u043E\u0441\u043B\u0435 \u043F\u043E\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0435\u043D\u0438\u044F"), !compact && e.title && /*#__PURE__*/React.createElement("a", {
+    className: "ev-j-ev",
+    href: `#events?e=${e.id}`,
+    "data-tip": "\u0421\u0442\u0440\u0430\u043D\u0438\u0446\u0430 \u043C\u0435\u0440\u043E\u043F\u0440\u0438\u044F\u0442\u0438\u044F: \u043C\u0430\u0442\u0435\u0440\u0438\u0430\u043B\u044B \u043E\u0440\u0433\u0430\u043D\u0438\u0437\u0430\u0442\u043E\u0440\u0430 \u0438 \u043F\u0443\u0431\u043B\u0438\u043A\u0430\u0446\u0438\u0438"
+  }, e.title), !compact && e.starts_on && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("i", null, "\xB7"), /*#__PURE__*/React.createElement("span", null, evDate(e), " ", evSpan(e).y)), !compact && e.place && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("i", null, "\xB7"), /*#__PURE__*/React.createElement("span", null, e.place)), compact && /*#__PURE__*/React.createElement("span", null, evSize(d))), /*#__PURE__*/React.createElement("h3", {
     className: "ev-j-t"
-  }, /*#__PURE__*/React.createElement("a", {
+  }, pdf ? /*#__PURE__*/React.createElement("a", {
     href: open
-  }, d.title)), names.length > 0 && /*#__PURE__*/React.createElement("div", {
+  }, d.title) : d.title), names.length > 0 && /*#__PURE__*/React.createElement("div", {
     className: "ev-by"
   }, /*#__PURE__*/React.createElement(EvAvatars, {
     people: d.authors,
@@ -6348,22 +6356,30 @@ function EvJournal({
     key: i
   }, h))), /*#__PURE__*/React.createElement("div", {
     className: "ev-acts"
-  }, /*#__PURE__*/React.createElement("a", {
+  }, pdf && /*#__PURE__*/React.createElement("a", {
     className: "btn btn-primary",
     href: open
   }, "\u0427\u0438\u0442\u0430\u0442\u044C ", evKind(d).toLowerCase()), /*#__PURE__*/React.createElement("a", {
-    className: "btn btn-ghost",
-    href: `/api/events/doc/${d.id}/file`,
+    className: "btn " + (pdf ? "btn-ghost" : "btn-primary"),
+    href: file,
     download: d.filename,
     onClick: () => evTrk("event_doc_download", {
       doc: d.id,
       from: "card"
     })
-  }, /*#__PURE__*/React.createElement(EvIc.down, null), "\u0421\u043A\u0430\u0447\u0430\u0442\u044C PDF"), !d.withdrawn && /*#__PURE__*/React.createElement(CaseAddBtn, {
+  }, /*#__PURE__*/React.createElement(EvIc.down, null), "\u0421\u043A\u0430\u0447\u0430\u0442\u044C ", EV_FT[d.ftype] || "PDF"), !d.withdrawn && /*#__PURE__*/React.createElement(CaseAddBtn, {
     variant: "ghost",
     item: caseItem,
     src: "event_doc"
-  }), canFront && d.pending && !d.withdrawn && /*#__PURE__*/React.createElement("button", {
+  }), !d.withdrawn && /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "btn btn-ghost",
+    onClick: () => evAskAI({
+      ...d,
+      event: e
+    }),
+    "data-tip": "\u041E\u0442\u043A\u0440\u043E\u0435\u0442\u0441\u044F \u0418\u0418-\u043F\u043E\u043C\u043E\u0449\u043D\u0438\u043A \u0441 \u043D\u0430\u0447\u0430\u043B\u043E\u043C \u0432\u043E\u043F\u0440\u043E\u0441\u0430 \u2014 \u0434\u043E\u043F\u0438\u0448\u0438\u0442\u0435, \u0447\u0442\u043E \u0445\u043E\u0442\u0438\u0442\u0435 \u0443\u0437\u043D\u0430\u0442\u044C"
+  }, /*#__PURE__*/React.createElement(Ic.spark, null), "\u0421\u043F\u0440\u043E\u0441\u0438\u0442\u044C \u0418\u0418-\u043F\u043E\u043C\u043E\u0449\u043D\u0438\u043A\u0430"), canFront && d.pending && !d.withdrawn && /*#__PURE__*/React.createElement("button", {
     type: "button",
     className: "btn btn-ghost",
     disabled: fronting,
@@ -6419,7 +6435,7 @@ function EvReader({
       if (!on) return;
       setD(x);
       seen.current.pages = x.pages;
-      evTrk("event_doc_open", {
+      if (evIsPdf(x)) evTrk("event_doc_open", {
         doc: docId
       });
     }).catch(e => {
@@ -6526,7 +6542,8 @@ function EvReader({
           url: l.u,
           source: "event_doc",
           group: "links",
-          title: d.title
+          title: d.title,
+          doc: docId
         }
       })
     }, /*#__PURE__*/React.createElement("b", null, evHost(l.u)), /*#__PURE__*/React.createElement("span", null, "\u0441\u0442\u0440. ", l.p, path && path.length > 1 ? ` · ${path.length > 36 ? path.slice(0, 34) + "…" : path}` : ""));
@@ -6568,12 +6585,12 @@ function EvReader({
     "data-tip": "\u0417\u0430\u043A\u0440\u044B\u0442\u044C \xB7 Esc"
   }, /*#__PURE__*/React.createElement(EvIc.back, null)), /*#__PURE__*/React.createElement("div", {
     className: "ev-rd-ttl"
-  }, /*#__PURE__*/React.createElement("b", null, d ? d.title : err ? "Документ не открылся" : "Открываю…"), d && /*#__PURE__*/React.createElement("span", null, [(d.authors || []).map(a => a.name).filter(Boolean).join(", "), ev.title ? `${ev.title}${ev.starts_on ? `, ${evDate(ev)} ${evSpan(ev).y}` : ""}` : ""].filter(Boolean).join(" · "))), d && /*#__PURE__*/React.createElement("span", {
+  }, /*#__PURE__*/React.createElement("b", null, d ? d.title : err ? "Документ не открылся" : "Открываю…"), d && /*#__PURE__*/React.createElement("span", null, [(d.authors || []).map(a => a.name).filter(Boolean).join(", "), ev.title ? `${ev.title}${ev.starts_on ? `, ${evDate(ev)} ${evSpan(ev).y}` : ""}` : ""].filter(Boolean).join(" · "))), d && evIsPdf(d) && /*#__PURE__*/React.createElement("span", {
     className: "ev-rd-pg",
     role: "status"
   }, /*#__PURE__*/React.createElement("span", {
     className: "desk"
-  }, "\u0421\u0442\u0440\u0430\u043D\u0438\u0446\u0430 "), pg, " \u0438\u0437 ", d.pages), d && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("span", {
+  }, "\u0421\u0442\u0440\u0430\u043D\u0438\u0446\u0430 "), pg, " \u0438\u0437 ", d.pages), d && evIsPdf(d) && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("span", {
     className: "ev-rd-zoom desk"
   }, /*#__PURE__*/React.createElement("button", {
     type: "button",
@@ -6597,6 +6614,10 @@ function EvReader({
     item: caseItem,
     src: "event_doc"
   })), /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "btn btn-ghost btn-sm desk ev-rd-ai",
+    onClick: () => evAskAI(d)
+  }, /*#__PURE__*/React.createElement(Ic.spark, null), "\u0421\u043F\u0440\u043E\u0441\u0438\u0442\u044C \u0418\u0418-\u043F\u043E\u043C\u043E\u0449\u043D\u0438\u043A\u0430"), /*#__PURE__*/React.createElement("button", {
     type: "button",
     className: "btn btn-ghost btn-sm ev-rd-lk" + (links ? " on" : ""),
     "aria-expanded": links,
@@ -6627,7 +6648,19 @@ function EvReader({
       aspectRatio: "595/842",
       borderRadius: 4
     }
-  })) : /*#__PURE__*/React.createElement("div", {
+  })) : !evIsPdf(d) ? /*#__PURE__*/React.createElement("div", {
+    className: "ev-rd-err"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "surface ev-none ev-rd-off"
+  }, /*#__PURE__*/React.createElement("b", null, EV_FT[d.ftype] || "Файл", " \u043F\u043E \u0441\u0442\u0440\u0430\u043D\u0438\u0446\u0430\u043C \u0437\u0434\u0435\u0441\u044C \u043D\u0435 \u0447\u0438\u0442\u0430\u0435\u0442\u0441\u044F"), /*#__PURE__*/React.createElement("span", null, "\u0421\u043A\u0430\u0447\u0430\u0439\u0442\u0435 \u0444\u0430\u0439\u043B \u0438 \u043E\u0442\u043A\u0440\u043E\u0439\u0442\u0435 \u0435\u0433\u043E \u0443 \u0441\u0435\u0431\u044F. \u041F\u0440\u044F\u043C\u043E \u0432 AuditLens \u0447\u0438\u0442\u0430\u044E\u0442\u0441\u044F \u0438\u0442\u043E\u0433\u0438 \u0432 PDF."), /*#__PURE__*/React.createElement("a", {
+    className: "btn btn-primary",
+    href: `/api/events/doc/${docId}/file`,
+    download: d.filename,
+    onClick: () => evTrk("event_doc_download", {
+      doc: docId,
+      from: "reader"
+    })
+  }, /*#__PURE__*/React.createElement(EvIc.down, null), "\u0421\u043A\u0430\u0447\u0430\u0442\u044C ", EV_FT[d.ftype] || "файл"))) : /*#__PURE__*/React.createElement("div", {
     className: "ev-rd-body"
   }, /*#__PURE__*/React.createElement("div", {
     className: "ev-rd-th",
@@ -6682,7 +6715,8 @@ function EvReader({
         url: l.u,
         source: "event_doc",
         group: "page",
-        title: d.title
+        title: d.title,
+        doc: docId
       }
     })
   }))))), /*#__PURE__*/React.createElement("aside", {
@@ -6697,7 +6731,7 @@ function EvReader({
     className: "ev-rd-g"
   }, "\u041E\u0440\u0433\u0430\u043D\u0438\u0437\u0430\u0442\u043E\u0440 \xB7 ", org.length), org.map(linkRow)), rest.length > 0 && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
     className: "ev-rd-g"
-  }, org.length ? "Публикации и материалы" : "Ссылки", " \xB7 ", rest.length), rest.map(linkRow)))), d && /*#__PURE__*/React.createElement("div", {
+  }, org.length ? "Публикации и материалы" : "Ссылки", " \xB7 ", rest.length), rest.map(linkRow)))), d && evIsPdf(d) && /*#__PURE__*/React.createElement("div", {
     className: "ev-rd-bot"
   }, /*#__PURE__*/React.createElement("a", {
     className: "btn btn-ghost",
@@ -6750,7 +6784,8 @@ function EvEdit({
   const [up, setUp] = useState(null); // идёт замена файла: {name,pct}
   const [file, setFile] = useState({
     name: d.filename,
-    pages: d.pages
+    pages: d.pages,
+    ftype: d.ftype
   });
   const inp = useRef(null);
   const save = async close => {
@@ -6795,7 +6830,8 @@ function EvEdit({
       if (last && last.doc) {
         setFile({
           name: last.doc.filename,
-          pages: last.doc.pages
+          pages: last.doc.pages,
+          ftype: last.doc.ftype
         });
         evTrk("event_doc_file", {
           doc: d.id,
@@ -6872,7 +6908,7 @@ function EvEdit({
     className: "ev-file-n"
   }, /*#__PURE__*/React.createElement("b", null, up ? up.name : file.name), /*#__PURE__*/React.createElement("span", {
     role: "status"
-  }, up ? `Загружаю… ${up.pct}%${up.pct >= 100 ? " · разбираю страницы" : ""}` : evPages(file.pages))), /*#__PURE__*/React.createElement("button", {
+  }, up ? `Загружаю… ${up.pct}%${up.pct >= 100 ? " · разбираю страницы" : ""}` : evSize(file))), /*#__PURE__*/React.createElement("button", {
     type: "button",
     className: "btn btn-ghost btn-sm",
     disabled: !!up || busy,
@@ -6880,12 +6916,12 @@ function EvEdit({
   }, "\u0417\u0430\u043C\u0435\u043D\u0438\u0442\u044C \u0444\u0430\u0439\u043B"), /*#__PURE__*/React.createElement("input", {
     ref: inp,
     type: "file",
-    accept: "application/pdf,.pdf",
+    accept: EV_ACCEPT,
     hidden: true,
     onChange: pick
   })), /*#__PURE__*/React.createElement("div", {
     className: "ev-hint"
-  }, "PDF \u0434\u043E 20 \u041C\u0411. \u041D\u043E\u0432\u044B\u0439 \u0444\u0430\u0439\u043B \u0437\u0430\u043C\u0435\u043D\u0438\u0442 \u043F\u0440\u0435\u0436\u043D\u0438\u0439 \u0441\u0440\u0430\u0437\u0443; \u0441\u0441\u044B\u043B\u043A\u0430, \u0430\u0432\u0442\u043E\u0440\u044B \u0438 \u043C\u0435\u0441\u0442\u043E \u043D\u0430 \u0433\u043B\u0430\u0432\u043D\u043E\u0439 \u0441\u043E\u0445\u0440\u0430\u043D\u044F\u0442\u0441\u044F."), /*#__PURE__*/React.createElement(EvSigmaNote, null)), err && /*#__PURE__*/React.createElement("div", {
+  }, "PDF, Word \u0438\u043B\u0438 PowerPoint \u0434\u043E 20 \u041C\u0411. \u041D\u043E\u0432\u044B\u0439 \u0444\u0430\u0439\u043B \u0437\u0430\u043C\u0435\u043D\u0438\u0442 \u043F\u0440\u0435\u0436\u043D\u0438\u0439 \u0441\u0440\u0430\u0437\u0443; \u0441\u0441\u044B\u043B\u043A\u0430, \u0430\u0432\u0442\u043E\u0440\u044B \u0438 \u043C\u0435\u0441\u0442\u043E \u043D\u0430 \u0433\u043B\u0430\u0432\u043D\u043E\u0439 \u0441\u043E\u0445\u0440\u0430\u043D\u044F\u0442\u0441\u044F."), /*#__PURE__*/React.createElement(EvSigmaNote, null)), err && /*#__PURE__*/React.createElement("div", {
     className: "ev-err",
     role: "alert"
   }, err), /*#__PURE__*/React.createElement("div", {
@@ -6948,7 +6984,8 @@ function EvSigmaNote() {
     d: "M12 11v6M12 7.5v.2"
   })), /*#__PURE__*/React.createElement("span", null, EV_SIGMA));
 }
-const evPdfBad = f => !f ? "" : !/\.pdf$/i.test(f.name) && f.type !== "application/pdf" ? "Нужен файл PDF. Word и PowerPoint сохраните в PDF." : f.size > 20 * 1024 * 1024 ? "Файл больше 20 МБ." : "";
+const EV_ACCEPT = "application/pdf,.pdf,.docx,.pptx";
+const evPdfBad = f => !f ? "" : !/\.(pdf|docx|pptx)$/i.test(f.name) && f.type !== "application/pdf" ? "Принимаем PDF, Word (.docx) и PowerPoint (.pptx). Старые .doc и .ppt сохраните заново." : f.size > 20 * 1024 * 1024 ? "Файл больше 20 МБ." : "";
 
 // Поля мероприятия — общие для «Предложить мероприятие» и нового мероприятия в форме итогов
 const EV_NEW = {
@@ -7113,6 +7150,7 @@ function EvShare({
   pick,
   canFront,
   meName,
+  initEvent,
   onClose,
   onSaved
 }) {
@@ -7125,7 +7163,7 @@ function EvShare({
   const [ann, setAnn] = useState("");
   const [hl, setHl] = useState("");
   const [drafted, setDrafted] = useState(false);
-  const [ev, setEv] = useState(null); // выбранное мероприятие
+  const [ev, setEv] = useState(initEvent || null); // выбранное мероприятие (со страницы мероприятия — уже известно)
   const [evQ, setEvQ] = useState("");
   const [isNew, setIsNew] = useState(false);
   const [nv, setNv] = useState(EV_NEW);
@@ -7156,7 +7194,7 @@ function EvShare({
       }));
       setSt(r);
       setTitle(r.title || "");
-      if (r.event) {
+      if (r.event && !initEvent) {
         setEv(r.event);
         setIsNew(false);
       }
@@ -7224,7 +7262,7 @@ function EvShare({
     className: "ev-file"
   }, /*#__PURE__*/React.createElement("div", {
     className: "ev-file-n"
-  }, /*#__PURE__*/React.createElement("b", null, st.filename), /*#__PURE__*/React.createElement("span", null, evPages(st.pages), st.links ? ` · ${st.links} ${plural(st.links, "ссылка", "ссылки", "ссылок")} со страниц` : "", " \xB7 \u043F\u0440\u043E\u0447\u0438\u0442\u0430\u043D")), /*#__PURE__*/React.createElement("button", {
+  }, /*#__PURE__*/React.createElement("b", null, st.filename), /*#__PURE__*/React.createElement("span", null, evSize(st), st.links ? ` · ${st.links} ${plural(st.links, "ссылка", "ссылки", "ссылок")} со страниц` : "", " \xB7 \u043F\u0440\u043E\u0447\u0438\u0442\u0430\u043D")), /*#__PURE__*/React.createElement("button", {
     type: "button",
     className: "btn btn-ghost btn-sm",
     disabled: busy,
@@ -7243,14 +7281,14 @@ function EvShare({
     }
   }, up ? /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("b", null, up.name), /*#__PURE__*/React.createElement("span", {
     role: "status"
-  }, up.pct < 100 ? `Загружаю… ${up.pct}%` : "Читаю файл и готовлю набросок аннотации…")) : /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("b", null, "\u041F\u0435\u0440\u0435\u0442\u0430\u0449\u0438\u0442\u0435 \u0441\u044E\u0434\u0430 PDF"), /*#__PURE__*/React.createElement("button", {
+  }, up.pct < 100 ? `Загружаю… ${up.pct}%` : "Читаю файл и готовлю набросок аннотации…")) : /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("b", null, "\u041F\u0435\u0440\u0435\u0442\u0430\u0449\u0438\u0442\u0435 \u0441\u044E\u0434\u0430 \u0444\u0430\u0439\u043B"), /*#__PURE__*/React.createElement("button", {
     type: "button",
     className: "btn btn-ghost btn-sm",
     onClick: () => inp.current && inp.current.click()
   }, "\u0412\u044B\u0431\u0440\u0430\u0442\u044C \u0444\u0430\u0439\u043B"))), /*#__PURE__*/React.createElement("input", {
     ref: inp,
     type: "file",
-    accept: "application/pdf,.pdf",
+    accept: EV_ACCEPT,
     hidden: true,
     onChange: e => {
       const f = e.target.files && e.target.files[0];
@@ -7259,7 +7297,7 @@ function EvShare({
     }
   }), /*#__PURE__*/React.createElement("div", {
     className: "ev-hint"
-  }, "PDF \u0434\u043E 20 \u041C\u0411 \u2014 \u0431\u0443\u0434\u0435\u0442 \u0447\u0438\u0442\u0430\u0442\u044C\u0441\u044F \u043F\u0440\u044F\u043C\u043E \u0432 AuditLens, \u043F\u043E \u0441\u0442\u0440\u0430\u043D\u0438\u0446\u0430\u043C. Word \u0438 PowerPoint \u0441\u043E\u0445\u0440\u0430\u043D\u0438\u0442\u0435 \u0432 PDF. \u0414\u043E\u043A\u0443\u043C\u0435\u043D\u0442\u044B \u0441 \u043F\u043E\u043C\u0435\u0442\u043A\u043E\u0439 \u043E\u0433\u0440\u0430\u043D\u0438\u0447\u0435\u043D\u043D\u043E\u0433\u043E \u0434\u043E\u0441\u0442\u0443\u043F\u0430 \u0438 \u0434\u0430\u043D\u043D\u044B\u043C\u0438 \u043A\u043B\u0438\u0435\u043D\u0442\u043E\u0432 \u043D\u0435 \u0437\u0430\u0433\u0440\u0443\u0436\u0430\u0439\u0442\u0435."), !st && /*#__PURE__*/React.createElement(EvSigmaNote, null)), st && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
+  }, "\u0414\u043E 20 \u041C\u0411. PDF \u0447\u0438\u0442\u0430\u0435\u0442\u0441\u044F \u043F\u0440\u044F\u043C\u043E \u0432 AuditLens, \u043F\u043E \u0441\u0442\u0440\u0430\u043D\u0438\u0446\u0430\u043C; Word \u0438 PowerPoint \u043A\u043E\u043B\u043B\u0435\u0433\u0438 \u0441\u043C\u043E\u0433\u0443\u0442 \u0442\u043E\u043B\u044C\u043A\u043E \u0441\u043A\u0430\u0447\u0430\u0442\u044C. \u0414\u043E\u043A\u0443\u043C\u0435\u043D\u0442\u044B \u0441 \u043F\u043E\u043C\u0435\u0442\u043A\u043E\u0439 \u043E\u0433\u0440\u0430\u043D\u0438\u0447\u0435\u043D\u043D\u043E\u0433\u043E \u0434\u043E\u0441\u0442\u0443\u043F\u0430 \u0438 \u0434\u0430\u043D\u043D\u044B\u043C\u0438 \u043A\u043B\u0438\u0435\u043D\u0442\u043E\u0432 \u043D\u0435 \u0437\u0430\u0433\u0440\u0443\u0436\u0430\u0439\u0442\u0435."), !st && /*#__PURE__*/React.createElement(EvSigmaNote, null)), st && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
     className: "ev-f"
   }, /*#__PURE__*/React.createElement("span", {
     className: "ev-lbl"
@@ -7408,6 +7446,455 @@ function EvShare({
     onClick: () => publish(close)
   }, "\u041E\u043F\u0443\u0431\u043B\u0438\u043A\u043E\u0432\u0430\u0442\u044C"))));
 }
+
+// Тип файла итогов: PDF читается в сервисе по страницам, Word и PowerPoint — только скачиваются
+const EV_FT = {
+  pdf: "PDF",
+  docx: "Word",
+  pptx: "PowerPoint"
+};
+const evIsPdf = d => !d || !d.ftype || d.ftype === "pdf";
+const evSize = d => evIsPdf(d) ? evPages(d.pages) : d.ftype === "pptx" && d.pages ? `${d.pages} ${plural(d.pages, "слайд", "слайда", "слайдов")}` : EV_FT[d.ftype] || "файл";
+// «Спросить ИИ-помощника»: вопрос подставляется в поле помощника и не отправляется сам
+const evAskAI = d => {
+  evTrk("event_doc_ask", {
+    doc: d.id
+  });
+  bfGoAI(`По итогам мероприятия «${d.event && d.event.title || d.title}» (${evKind(d).toLowerCase()} коллег «${d.title}»): `);
+};
+// адрес страницы коротко: сайт и путь — когда заголовка страницы нет
+const evAddr = u => {
+  let p = "";
+  try {
+    const x = new URL(u);
+    p = decodeURIComponent(x.pathname).replace(/\/$/, "") + (x.search && x.search.length < 24 ? x.search : "");
+  } catch {}
+  return evHost(u) + (p.length > 1 ? p.length > 46 ? p.slice(0, 44) + "…" : p : "");
+};
+// отметка «Пойду» / «участвовал»: сервер запоминает, коллеги видят имя рядом с мероприятием
+const evMark = (id, role, on) => evReq("POST", `/api/events/item/${id}/mark`, JSON.stringify({
+  role,
+  on
+})).then(() => evTrk("event_mark", {
+  event: id,
+  role,
+  on
+}));
+
+// Обложка: первая страница PDF; у Word и PowerPoint страниц нет — плашка с типом файла
+function EvCover({
+  d,
+  href,
+  thumb
+}) {
+  const body = evIsPdf(d) ? /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("img", {
+    src: `/api/events/doc/${d.id}/page/1?${thumb ? "t=1&" : ""}v=${d.v}`,
+    alt: "",
+    loading: "lazy"
+  }), /*#__PURE__*/React.createElement("span", {
+    className: "pg"
+  }, d.pages, " \u0441\u0442\u0440.")) : /*#__PURE__*/React.createElement("span", {
+    className: "ev-cover-ft"
+  }, /*#__PURE__*/React.createElement("b", null, EV_FT[d.ftype] || "Файл"), /*#__PURE__*/React.createElement("span", null, d.ftype === "pptx" && d.pages ? evSize(d) : "документ"));
+  return href ? /*#__PURE__*/React.createElement("a", {
+    className: "ev-cover",
+    href: href,
+    "aria-label": `Открыть: ${d.title}`
+  }, body) : /*#__PURE__*/React.createElement("span", {
+    className: "ev-cover"
+  }, body);
+}
+
+// Кнопка-отметка у мероприятия: до него — «Пойду», после — «Участвовал» (без рода: «Отметить участие»)
+function EvMarkBtn({
+  e,
+  past,
+  onChanged,
+  sm
+}) {
+  const [busy, setBusy] = useState(false);
+  const role = past ? "was" : "going",
+    on = past ? e.me_was : e.me_going;
+  const click = ev => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (busy) return;
+    setBusy(true);
+    evMark(e.id, role, !on).then(() => onChanged && onChanged()).catch(() => {}).finally(() => setBusy(false));
+  };
+  return /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "btn ev-go" + (on ? " on" : "") + (sm ? " btn-sm" : ""),
+    "aria-pressed": !!on,
+    disabled: busy,
+    onClick: click,
+    "data-tip": past ? on ? "Вы отмечены среди тех, кто был. Нажмите, чтобы снять отметку" : "Отметьте, если были на мероприятии: коллеги увидят, к кому обратиться" : on ? "Коллеги видят, что вы идёте. Нажмите, чтобы снять отметку" : "Коллеги увидят ваше имя рядом с мероприятием; после него напомним поделиться итогами"
+  }, past ? on ? "Вы участвовали" : "Отметить участие" : on ? "Вы идёте" : "Пойду");
+}
+const evPplLine = (list, past) => {
+  const n = (list || []).length;
+  if (!n) return "";
+  const names = `${list.slice(0, 2).map(p => p.name).join(", ")}${n > 2 ? ` и ещё ${n - 2}` : ""}`;
+  // прошедшее — существительным («из коллег»): глагол в прошедшем времени потребовал бы рода
+  return past ? `из коллег: ${names}` : `${n === 1 ? "идёт" : "идут"}: ${names}`;
+};
+
+// Страница мероприятия. Три источника стоят раздельно и подписаны: рассказ коллег,
+// материалы организатора, открытые публикации (и пересказ модели по ним — с пометкой «ИИ»).
+function EvEventPage({
+  id,
+  onShare,
+  onEdit
+}) {
+  const [d, setD] = useState(null);
+  const [err, setErr] = useState(null);
+  const [more, setMore] = useState(false);
+  const [busy, setBusy] = useState("");
+  const load = useCallback(() => apiFetch(`/api/events/item/${id}`).then(x => {
+    setD(x);
+    setErr(null);
+  }).catch(e => setErr(String(e && e.message || e))), [id]);
+  useEffect(() => {
+    setD(null);
+    setMore(false);
+    load();
+  }, [load]);
+  if (err && !d) return /*#__PURE__*/React.createElement("div", {
+    className: "fade-in evp"
+  }, /*#__PURE__*/React.createElement("a", {
+    className: "ev-back",
+    href: "#events"
+  }, /*#__PURE__*/React.createElement(EvIc.back, null), "\u041C\u0435\u0440\u043E\u043F\u0440\u0438\u044F\u0442\u0438\u044F"), /*#__PURE__*/React.createElement(ErrState, {
+    msg: /404/.test(err) ? "Мероприятие не найдено: возможно, его убрали из анонсов" : err
+  }));
+  if (!d) return /*#__PURE__*/React.createElement(LoadingPage, null);
+  const e = d.event,
+    past = d.past,
+    press = d.press || [],
+    org = d.organizer || [];
+  const ppl = past ? e.was : e.going;
+  const refresh = () => {
+    setBusy("mat");
+    evReq("POST", `/api/events/item/${id}/materials`, "{}").then(() => {
+      setTimeout(load, 20000);
+      setTimeout(() => {
+        load();
+        setBusy("");
+      }, 45000);
+    }).catch(() => setBusy(""));
+  };
+  const hide = on => {
+    if (on && !window.confirm("Убрать мероприятие из анонсов?\n\nКоллеги перестанут его видеть. Вернуть можно здесь же.")) return;
+    evReq("POST", `/api/events/item/${id}/hide`, JSON.stringify({
+      on
+    })).then(load).catch(() => {});
+  };
+  const hideMat = m => evReq("POST", `/api/events/material/${m.id}/hide`, "{}").then(load).catch(() => {});
+  const from = m => m.from === "search" ? "найдено поиском" : m.from === "doc" ? `из итогов коллег${m.page ? `, стр. ${m.page}` : ""}` : "сайт организатора";
+  const matRow = (m, n) => /*#__PURE__*/React.createElement("div", {
+    key: m.id,
+    className: "ev-mat"
+  }, /*#__PURE__*/React.createElement("a", {
+    className: "ev-mat-a",
+    href: m.url,
+    target: "_blank",
+    rel: "noopener noreferrer",
+    onClick: () => trkEvent({
+      kind: "news_click",
+      page: "events",
+      payload: {
+        url: m.url,
+        source: "event_material",
+        group: m.from,
+        title: m.title || m.host
+      }
+    })
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "ev-mat-t"
+  }, n ? /*#__PURE__*/React.createElement("sup", null, n) : null, m.title || evAddr(m.url)), /*#__PURE__*/React.createElement("span", {
+    className: "ev-mat-m"
+  }, [m.title ? evHost(m.url) : m.tried ? "страница не открылась — показан адрес" : "заголовок ещё не прочитан — показан адрес", m.date ? evDate({
+    starts_on: m.date,
+    ends_on: m.date
+  }) : ""].filter(Boolean).join(" · "))), /*#__PURE__*/React.createElement("span", {
+    className: "ev-mat-o"
+  }, from(m)), d.can_manage && /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "ev-mat-x",
+    "aria-label": "\u0423\u0431\u0440\u0430\u0442\u044C \u0438\u0437 \u0441\u043F\u0438\u0441\u043A\u0430",
+    "data-tip": "\u0423\u0431\u0440\u0430\u0442\u044C \u0438\u0437 \u0441\u043F\u0438\u0441\u043A\u0430 (\u0432\u0438\u0434\u043D\u043E \u0442\u043E\u043B\u044C\u043A\u043E \u0432\u0430\u043C)",
+    onClick: () => hideMat(m)
+  }, "\xD7"));
+  const refN = {};
+  (d.summary && d.summary.refs || []).forEach((mid, i) => {
+    refN[mid] = i + 1;
+  });
+  const shown = more ? press : press.slice(0, 6);
+  return /*#__PURE__*/React.createElement("div", {
+    className: "fade-in evp"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "fy-seg-mob"
+  }, /*#__PURE__*/React.createElement(OvSeg, {
+    page: "events"
+  })), /*#__PURE__*/React.createElement("a", {
+    className: "ev-back",
+    href: past ? "#events?tab=results" : "#events"
+  }, /*#__PURE__*/React.createElement(EvIc.back, null), "\u041C\u0435\u0440\u043E\u043F\u0440\u0438\u044F\u0442\u0438\u044F"), /*#__PURE__*/React.createElement("header", {
+    className: "ev-hd"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "ev-hd-tags"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "ev-tag " + (past ? "reg" : "soon")
+  }, past ? `Прошло ${evDate(e)} ${evSpan(e).y}` : evSoon(e, d.today) || `${evDate(e)} ${evSpan(e).y}`), e.organizer && /*#__PURE__*/React.createElement("span", {
+    className: "ev-tag"
+  }, e.organizer), e.by_colleague && /*#__PURE__*/React.createElement("span", {
+    className: "ev-tag"
+  }, "\u0434\u043E\u0431\u0430\u0432\u043B\u0435\u043D\u043E \u043A\u043E\u043B\u043B\u0435\u0433\u043E\u0439"), e.hidden && /*#__PURE__*/React.createElement("span", {
+    className: "ev-tag warn"
+  }, "\u0443\u0431\u0440\u0430\u043D\u043E \u0438\u0437 \u0430\u043D\u043E\u043D\u0441\u043E\u0432")), /*#__PURE__*/React.createElement("h1", null, e.title), /*#__PURE__*/React.createElement("div", {
+    className: "ev-hd-m"
+  }, !past && /*#__PURE__*/React.createElement("span", null, evDate(e), " ", evSpan(e).y), !past && (e.place || e.online) && /*#__PURE__*/React.createElement("i", null, "\xB7"), (e.place || e.online) && /*#__PURE__*/React.createElement("span", null, e.place || "онлайн"), e.url && /*#__PURE__*/React.createElement(React.Fragment, null, (e.place || e.online || !past) && /*#__PURE__*/React.createElement("i", null, "\xB7"), /*#__PURE__*/React.createElement("a", {
+    className: "ev-link",
+    href: e.url,
+    target: "_blank",
+    rel: "noopener noreferrer",
+    onClick: () => trkEvent({
+      kind: "news_click",
+      page: "events",
+      payload: {
+        url: e.url,
+        source: "events",
+        group: "event_site",
+        title: e.title
+      }
+    })
+  }, "\u0441\u0442\u0440\u0430\u043D\u0438\u0446\u0430 \u043C\u0435\u0440\u043E\u043F\u0440\u0438\u044F\u0442\u0438\u044F", /*#__PURE__*/React.createElement(Ic.ext, null))), e.sources && e.sources.length > 0 && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("i", null, "\xB7"), /*#__PURE__*/React.createElement("span", {
+    "data-tip": e.sources.join(", ")
+  }, e.sources.length > 1 ? `${e.sources.length} ${plural(e.sources.length, "источник", "источника", "источников")}` : `источник: ${e.sources[0]}`))), e.note && /*#__PURE__*/React.createElement("p", {
+    className: "ev-hd-n"
+  }, e.note), /*#__PURE__*/React.createElement("div", {
+    className: "ev-acts"
+  }, /*#__PURE__*/React.createElement(EvMarkBtn, {
+    e: e,
+    past: past,
+    onChanged: load
+  }), past && /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "btn btn-primary",
+    onClick: () => onShare(e)
+  }, "\u041F\u043E\u0434\u0435\u043B\u0438\u0442\u044C\u0441\u044F \u0438\u0442\u043E\u0433\u0430\u043C\u0438"), ppl && ppl.length > 0 && /*#__PURE__*/React.createElement("span", {
+    className: "ev-going"
+  }, /*#__PURE__*/React.createElement(EvAvatars, {
+    people: ppl
+  }), evPplLine(ppl, past)), d.can_manage && /*#__PURE__*/React.createElement("span", {
+    className: "ev-acts-r"
+  }, past && /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "btn btn-ghost btn-sm",
+    disabled: busy === "mat",
+    onClick: refresh,
+    "data-tip": "\u0421\u043E\u0431\u0440\u0430\u0442\u044C \u0437\u0430\u043D\u043E\u0432\u043E: \u0441\u0441\u044B\u043B\u043A\u0438 \u0438\u0437 \u0438\u0442\u043E\u0433\u043E\u0432 \u043A\u043E\u043B\u043B\u0435\u0433, \u043F\u043E\u0438\u0441\u043A \u043F\u0443\u0431\u043B\u0438\u043A\u0430\u0446\u0438\u0439, \u043F\u0435\u0440\u0435\u0441\u043A\u0430\u0437. \u0417\u0430\u0439\u043C\u0451\u0442 \u0434\u043E \u043C\u0438\u043D\u0443\u0442\u044B"
+  }, busy === "mat" ? "Собираю материалы…" : "Обновить материалы"), /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "btn btn-ghost btn-sm",
+    onClick: () => hide(!e.hidden)
+  }, e.hidden ? "Вернуть в анонсы" : "Убрать из анонсов")))), /*#__PURE__*/React.createElement("div", {
+    className: "ev-layout"
+  }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("section", {
+    className: "ev-sec"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "ev-sec-h"
+  }, /*#__PURE__*/React.createElement("h2", {
+    className: "eyebrow"
+  }, "\u041E\u0442 \u043A\u043E\u043B\u043B\u0435\u0433"), /*#__PURE__*/React.createElement("span", {
+    className: "who"
+  }, "\u0440\u0430\u0441\u0441\u043A\u0430\u0437 \u0442\u0435\u0445, \u043A\u0442\u043E \u0431\u044B\u043B \u043D\u0430 \u043C\u0435\u0440\u043E\u043F\u0440\u0438\u044F\u0442\u0438\u0438")), d.docs.length ? d.docs.map(x => /*#__PURE__*/React.createElement(EvJournal, {
+    key: x.id + ":" + x.v,
+    d: {
+      ...x,
+      event: e
+    },
+    onEdit: onEdit,
+    onChanged: load,
+    compact: true
+  })) : /*#__PURE__*/React.createElement("div", {
+    className: "surface ev-none"
+  }, past ? /*#__PURE__*/React.createElement(React.Fragment, null, "\u0418\u0442\u043E\u0433\u043E\u0432 \u043E\u0442 \u043A\u043E\u043B\u043B\u0435\u0433 \u043F\u043E\u043A\u0430 \u043D\u0435\u0442. ", /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "ev-lnk",
+    onClick: () => onShare(e)
+  }, "\u041F\u043E\u0434\u0435\u043B\u0438\u0442\u044C\u0441\u044F \u0438\u0442\u043E\u0433\u0430\u043C\u0438")) : "Итоги появятся после мероприятия — если кто-то из коллег там будет и расскажет.")), org.length > 0 && /*#__PURE__*/React.createElement("section", {
+    className: "ev-sec"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "ev-sec-h"
+  }, /*#__PURE__*/React.createElement("h2", {
+    className: "eyebrow"
+  }, "\u041C\u0430\u0442\u0435\u0440\u0438\u0430\u043B\u044B \u043E\u0440\u0433\u0430\u043D\u0438\u0437\u0430\u0442\u043E\u0440\u0430"), e.organizer && /*#__PURE__*/React.createElement("span", {
+    className: "who"
+  }, e.organizer)), /*#__PURE__*/React.createElement("div", {
+    className: "surface ev-mats"
+  }, org.map(m => matRow(m)))), past && /*#__PURE__*/React.createElement("section", {
+    className: "ev-sec"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "ev-sec-h"
+  }, /*#__PURE__*/React.createElement("h2", {
+    className: "eyebrow"
+  }, "\u0427\u0442\u043E \u043F\u0438\u0441\u0430\u043B\u0438"), /*#__PURE__*/React.createElement("span", {
+    className: "who"
+  }, "\u043E\u0442\u043A\u0440\u044B\u0442\u044B\u0435 \u043F\u0443\u0431\u043B\u0438\u043A\u0430\u0446\u0438\u0438: \u0438\u0437 \u0438\u0442\u043E\u0433\u043E\u0432 \u043A\u043E\u043B\u043B\u0435\u0433 \u0438 \u043D\u0430\u0439\u0434\u0435\u043D\u043D\u044B\u0435 \u043F\u043E\u0438\u0441\u043A\u043E\u043C")), press.length ? /*#__PURE__*/React.createElement("div", {
+    className: "surface ev-mats"
+  }, shown.map(m => matRow(m, refN[m.id])), press.length > 6 && /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "ev-more",
+    onClick: () => setMore(v => !v)
+  }, more ? "Свернуть" : `Ещё ${press.length - 6} ${plural(press.length - 6, "публикация", "публикации", "публикаций")}`)) : /*#__PURE__*/React.createElement("div", {
+    className: "surface ev-none"
+  }, d.materials_at ? "Публикаций о мероприятии не нашлось." : "Публикации ищем на следующий день после мероприятия и ещё раз через неделю.")), d.summary && /*#__PURE__*/React.createElement("section", {
+    className: "ev-sec"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "ev-sec-h"
+  }, /*#__PURE__*/React.createElement("h2", {
+    className: "eyebrow"
+  }, "\u041A\u043E\u0440\u043E\u0442\u043A\u043E \u043E \u043C\u0435\u0440\u043E\u043F\u0440\u0438\u044F\u0442\u0438\u0438")), /*#__PURE__*/React.createElement("div", {
+    className: "ev-ai"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "ev-ai-h"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "ev-aib"
+  }, "\u0418\u0418"), /*#__PURE__*/React.createElement("span", null, "\u041F\u0435\u0440\u0435\u0441\u043A\u0430\u0437 \u043C\u043E\u0434\u0435\u043B\u0438 \u043F\u043E ", d.summary.n, " ", plural(d.summary.n, "открытой публикации", "открытым публикациям", "открытым публикациям"), d.summary.at ? ` · ${fmtDateMsk(d.summary.at)}` : "", " \xB7 \u044D\u0442\u043E \u043D\u0435 \u0440\u0430\u0441\u0441\u043A\u0430\u0437 \u043A\u043E\u043B\u043B\u0435\u0433")), /*#__PURE__*/React.createElement("p", null, String(d.summary.text || "").split(/(\[\d{1,2}\])/).map((part, i) => {
+    const m = part.match(/^\[(\d{1,2})\]$/);
+    return m ? /*#__PURE__*/React.createElement("sup", {
+      key: i
+    }, m[1]) : /*#__PURE__*/React.createElement(React.Fragment, {
+      key: i
+    }, part);
+  })), /*#__PURE__*/React.createElement("div", {
+    className: "ev-hint"
+  }, "\u041D\u043E\u043C\u0435\u0440\u0430 \u2014 \u043F\u0443\u0431\u043B\u0438\u043A\u0430\u0446\u0438\u0438 \u0438\u0437 \u0441\u043F\u0438\u0441\u043A\u0430 \xAB\u0427\u0442\u043E \u043F\u0438\u0441\u0430\u043B\u0438\xBB.")))), /*#__PURE__*/React.createElement("aside", {
+    className: "ev-aside"
+  }, /*#__PURE__*/React.createElement("section", {
+    className: "surface ev-card"
+  }, /*#__PURE__*/React.createElement("h3", {
+    className: "eyebrow"
+  }, "\u041A\u0430\u043A \u0447\u0438\u0442\u0430\u0442\u044C \u0441\u0442\u0440\u0430\u043D\u0438\u0446\u0443"), /*#__PURE__*/React.createElement("p", null, /*#__PURE__*/React.createElement("b", null, "\u041E\u0442 \u043A\u043E\u043B\u043B\u0435\u0433"), " \u2014 \u0442\u043E, \u0447\u0442\u043E \u0440\u0430\u0441\u0441\u043A\u0430\u0437\u0430\u043B\u0438 \u043B\u044E\u0434\u0438, \u043A\u043E\u0442\u043E\u0440\u044B\u0435 \u0431\u044B\u043B\u0438 \u043D\u0430 \u043C\u0435\u0440\u043E\u043F\u0440\u0438\u044F\u0442\u0438\u0438. \u0418\u0445 \u0438\u043C\u0435\u043D\u0430 \u0441\u0442\u043E\u044F\u0442 \u0440\u044F\u0434\u043E\u043C."), /*#__PURE__*/React.createElement("p", null, /*#__PURE__*/React.createElement("b", null, "\u041C\u0430\u0442\u0435\u0440\u0438\u0430\u043B\u044B \u043E\u0440\u0433\u0430\u043D\u0438\u0437\u0430\u0442\u043E\u0440\u0430"), " \u2014 \u043F\u0440\u043E\u0433\u0440\u0430\u043C\u043C\u0430, \u0437\u0430\u043F\u0438\u0441\u044C, \u0440\u0435\u043B\u0438\u0437\u044B \u0441 \u0435\u0433\u043E \u0441\u0430\u0439\u0442\u0430."), /*#__PURE__*/React.createElement("p", null, /*#__PURE__*/React.createElement("b", null, "\u0427\u0442\u043E \u043F\u0438\u0441\u0430\u043B\u0438"), " \u0438 ", /*#__PURE__*/React.createElement("b", null, "\u041A\u043E\u0440\u043E\u0442\u043A\u043E"), " \u2014 \u043E\u0442\u043A\u0440\u044B\u0442\u044B\u0435 \u043F\u0443\u0431\u043B\u0438\u043A\u0430\u0446\u0438\u0438 \u0438 \u043F\u0435\u0440\u0435\u0441\u043A\u0430\u0437, \u043A\u043E\u0442\u043E\u0440\u044B\u0439 \u043F\u043E \u043D\u0438\u043C \u0441\u043E\u0441\u0442\u0430\u0432\u0438\u043B\u0430 \u043C\u043E\u0434\u0435\u043B\u044C. \u0423 \u043A\u0430\u0436\u0434\u043E\u0439 \u0441\u0442\u0440\u043E\u043A\u0438 \u0443\u043A\u0430\u0437\u0430\u043D\u043E, \u043E\u0442\u043A\u0443\u0434\u0430 \u043E\u043D\u0430.")))));
+}
+
+// «Пульс» → «Мероприятия»: как читают итоги и как живёт раздел
+function PuEventsSec() {
+  const c = usePu();
+  const {
+    d,
+    err,
+    reload
+  } = usePuData("/api/admin/events");
+  const [open, setOpen] = useState(null);
+  if (err && !d) return /*#__PURE__*/React.createElement("div", {
+    className: "pu2-card pu2-c12"
+  }, /*#__PURE__*/React.createElement(PuLoadErr, {
+    onRetry: reload
+  }, "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0437\u0430\u0433\u0440\u0443\u0437\u0438\u0442\u044C \u0440\u0430\u0437\u0434\u0435\u043B."));
+  if (!d) return /*#__PURE__*/React.createElement("div", {
+    className: "pu2-card pu2-c12"
+  }, /*#__PURE__*/React.createElement(Skel, {
+    h: 120
+  }));
+  const ev = d.events || {},
+    mk = d.marks || {},
+    docs = d.docs || [];
+  const bad = (d.sites || []).filter(s => s.error);
+  return /*#__PURE__*/React.createElement("div", {
+    className: "pu2-grid"
+  }, /*#__PURE__*/React.createElement(PuKpi, {
+    label: "\u0418\u0442\u043E\u0433\u043E\u0432 \u043E\u0442 \u043A\u043E\u043B\u043B\u0435\u0433",
+    value: puNum(docs.filter(x => x.status === "published").length),
+    sub: `на главной сейчас: ${docs.filter(x => x.on_front).length}`
+  }), /*#__PURE__*/React.createElement(PuKpi, {
+    label: "\u041E\u0442\u043A\u0440\u044B\u043B\u0438 \u0438\u0442\u043E\u0433\u0438",
+    value: puNum(docs.reduce((a, x) => a + x.opened, 0)),
+    unit: " \u0447\u0435\u043B.",
+    sub: `скачали: ${docs.reduce((a, x) => a + x.downloaded, 0)}`,
+    tip: "\u0421\u0443\u043C\u043C\u0430 \u043F\u043E \u0434\u043E\u043A\u0443\u043C\u0435\u043D\u0442\u0430\u043C: \u043E\u0434\u0438\u043D \u0447\u0435\u043B\u043E\u0432\u0435\u043A \u0441\u0447\u0438\u0442\u0430\u0435\u0442\u0441\u044F \u0443 \u043A\u0430\u0436\u0434\u043E\u0433\u043E \u0434\u043E\u043A\u0443\u043C\u0435\u043D\u0442\u0430 \u043E\u0434\u0438\u043D \u0440\u0430\u0437"
+  }), /*#__PURE__*/React.createElement(PuKpi, {
+    label: "\u0410\u043D\u043E\u043D\u0441\u043E\u0432 \u043F\u043E \u0442\u0435\u043C\u0435",
+    value: puNum(ev.topical),
+    sub: `всего предстоящих: ${puNum(ev.upcoming)} · добавили коллеги: ${puNum(ev.by_colleagues)}`
+  }), /*#__PURE__*/React.createElement(PuKpi, {
+    label: "\u041E\u0442\u043C\u0435\u0442\u043A\u0438 \xAB\u041F\u043E\u0439\u0434\u0443\xBB \u0438 \u0443\u0447\u0430\u0441\u0442\u0438\u044F",
+    value: puNum((+mk.going || 0) + (+mk.was || 0)),
+    sub: `человек: ${puNum(mk.people)}`
+  }), /*#__PURE__*/React.createElement(PuCard, {
+    title: "\u0418\u0442\u043E\u0433\u0438 \u043E\u0442 \u043A\u043E\u043B\u043B\u0435\u0433",
+    meta: "\u043A\u0442\u043E \u043E\u0442\u043A\u0440\u044B\u043B, \u0434\u043E\u0447\u0438\u0442\u0430\u043B \u0434\u043E \u0441\u0435\u0440\u0435\u0434\u0438\u043D\u044B, \u0441\u043A\u0430\u0447\u0430\u043B, \u043F\u0435\u0440\u0435\u0448\u0451\u043B \u043F\u043E \u0441\u0441\u044B\u043B\u043A\u0430\u043C",
+    flush: true
+  }, docs.length ? /*#__PURE__*/React.createElement("div", {
+    className: "pu2-tw"
+  }, /*#__PURE__*/React.createElement("table", {
+    className: "pu2-tbl"
+  }, /*#__PURE__*/React.createElement("thead", null, /*#__PURE__*/React.createElement("tr", null, /*#__PURE__*/React.createElement("th", {
+    className: "pu2-l"
+  }, "\u0414\u043E\u043A\u0443\u043C\u0435\u043D\u0442"), /*#__PURE__*/React.createElement("th", {
+    className: "pu2-l"
+  }, "\u041C\u0435\u0440\u043E\u043F\u0440\u0438\u044F\u0442\u0438\u0435"), /*#__PURE__*/React.createElement("th", null, "\u041E\u0442\u043A\u0440\u044B\u043B\u0438"), /*#__PURE__*/React.createElement("th", null, "\u0414\u043E \u0441\u0435\u0440\u0435\u0434\u0438\u043D\u044B"), /*#__PURE__*/React.createElement("th", null, "\u0414\u043E \u043A\u043E\u043D\u0446\u0430"), /*#__PURE__*/React.createElement("th", null, "\u0421\u043A\u0430\u0447\u0430\u043B\u0438"), /*#__PURE__*/React.createElement("th", null, "\u041F\u0435\u0440\u0435\u0445\u043E\u0434\u044B \u043F\u043E \u0441\u0441\u044B\u043B\u043A\u0430\u043C"), /*#__PURE__*/React.createElement("th", {
+    className: "pu2-l"
+  }, "\u041E\u043F\u0443\u0431\u043B\u0438\u043A\u043E\u0432\u0430\u043D"))), /*#__PURE__*/React.createElement("tbody", null, docs.map(x => /*#__PURE__*/React.createElement(React.Fragment, {
+    key: x.id
+  }, /*#__PURE__*/React.createElement("tr", null, /*#__PURE__*/React.createElement("td", {
+    className: "pu2-l"
+  }, c.isOwner && x.people && x.people.length ? /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "ev-lnk",
+    "aria-expanded": open === x.id,
+    onClick: () => setOpen(open === x.id ? null : x.id)
+  }, x.title) : /*#__PURE__*/React.createElement("a", {
+    className: "ev-lnk",
+    href: `#events?doc=${x.id}`
+  }, x.title), x.status !== "published" && /*#__PURE__*/React.createElement("span", {
+    className: "pu2-note"
+  }, " \xB7 \u0441\u043D\u044F\u0442 \u0441 \u043F\u0443\u0431\u043B\u0438\u043A\u0430\u0446\u0438\u0438"), x.on_front && /*#__PURE__*/React.createElement("span", {
+    className: "pu2-note"
+  }, " \xB7 \u043D\u0430 \u0433\u043B\u0430\u0432\u043D\u043E\u0439")), /*#__PURE__*/React.createElement("td", {
+    className: "pu2-l"
+  }, x.event), /*#__PURE__*/React.createElement("td", null, puNum(x.opened)), /*#__PURE__*/React.createElement("td", null, x.pages ? puNum(x.read_half) : "—"), /*#__PURE__*/React.createElement("td", null, x.pages ? puNum(x.read_all) : "—"), /*#__PURE__*/React.createElement("td", null, puNum(x.downloaded)), /*#__PURE__*/React.createElement("td", null, puNum(x.link_clicks)), /*#__PURE__*/React.createElement("td", {
+    className: "pu2-l"
+  }, x.published_at ? fmtDateMsk(x.published_at) : "—", x.mailed_on ? " · в письме " + x.mailed_on.slice(8, 10) + "." + x.mailed_on.slice(5, 7) : "")), open === x.id && /*#__PURE__*/React.createElement("tr", null, /*#__PURE__*/React.createElement("td", {
+    colSpan: 8,
+    className: "pu2-l"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "pu2-ev-ppl"
+  }, (x.people || []).map((p, i) => /*#__PURE__*/React.createElement("span", {
+    key: i
+  }, p.name, /*#__PURE__*/React.createElement("small", null, p.max_page ? ` до стр. ${p.max_page}` : "", p.down ? " · файл скачан" : ""))))))))))) : /*#__PURE__*/React.createElement("p", {
+    className: "pu2-note",
+    style: {
+      padding: "14px 18px"
+    }
+  }, "\u0418\u0442\u043E\u0433\u043E\u0432 \u043F\u043E\u043A\u0430 \u043D\u0435\u0442.")), /*#__PURE__*/React.createElement(PuCard, {
+    title: "\u0421\u0431\u043E\u0440 \u0430\u043D\u043E\u043D\u0441\u043E\u0432",
+    meta: d.collected_at ? `последний проход ${fmtDateMsk(d.collected_at)}` : "ещё не было",
+    flush: true
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "pu2-tw"
+  }, /*#__PURE__*/React.createElement("table", {
+    className: "pu2-tbl"
+  }, /*#__PURE__*/React.createElement("thead", null, /*#__PURE__*/React.createElement("tr", null, /*#__PURE__*/React.createElement("th", {
+    className: "pu2-l"
+  }, "\u0421\u0430\u0439\u0442"), /*#__PURE__*/React.createElement("th", null, "\u041D\u0430\u0439\u0434\u0435\u043D\u043E \u043C\u0435\u0440\u043E\u043F\u0440\u0438\u044F\u0442\u0438\u0439"), /*#__PURE__*/React.createElement("th", {
+    className: "pu2-l"
+  }, "\u0421\u043E\u0441\u0442\u043E\u044F\u043D\u0438\u0435"))), /*#__PURE__*/React.createElement("tbody", null, (d.sites || []).map((s, i) => /*#__PURE__*/React.createElement("tr", {
+    key: i
+  }, /*#__PURE__*/React.createElement("td", {
+    className: "pu2-l"
+  }, s.label), /*#__PURE__*/React.createElement("td", null, s.found != null ? puNum(s.found) : "—"), /*#__PURE__*/React.createElement("td", {
+    className: "pu2-l"
+  }, s.error ? /*#__PURE__*/React.createElement("span", {
+    className: "pu2-bad"
+  }, "\u043D\u0435 \u043F\u0440\u043E\u0447\u0438\u0442\u0430\u043D: ", s.error) : s.ok_at ? `прочитан ${fmtDateMsk(s.ok_at)}` : "ещё не читали")))))), bad.length > 0 && /*#__PURE__*/React.createElement("p", {
+    className: "pu2-note",
+    style: {
+      padding: "10px 18px"
+    }
+  }, "\u0421\u0430\u0439\u0442 \u043D\u0435 \u043F\u0440\u043E\u0447\u0438\u0442\u0430\u043D \u2014 \u0432 \u0430\u043D\u043E\u043D\u0441\u0430\u0445 \u043E\u0441\u0442\u0430\u0451\u0442\u0441\u044F \u0442\u043E, \u0447\u0442\u043E \u0441\u043E\u0431\u0440\u0430\u043D\u043E \u0440\u0430\u043D\u044C\u0448\u0435; \u043F\u043E\u0432\u0442\u043E\u0440 \u043F\u0440\u0438 \u0441\u043B\u0435\u0434\u0443\u044E\u0449\u0435\u043C \u043F\u0440\u043E\u0445\u043E\u0434\u0435.")));
+}
 function EventsPage({
   params
 }) {
@@ -7423,6 +7910,8 @@ function EventsPage({
   if (params) last.current = params;
   const prm = last.current || {};
   const docId = /^\d+$/.test(prm.doc || "") ? +prm.doc : null;
+  const evId = /^\d+$/.test(prm.e || "") ? +prm.e : null;
+  const [shareEv, setShareEv] = useState(null); // мероприятие, выбранное заранее (страница мероприятия, напоминание)
   const tab = prm.tab === "results" || docId && prm.tab !== "announce" ? "results" : "announce";
   const load = useCallback(() => apiFetch("/api/events").then(d => {
     setData(d);
@@ -7431,8 +7920,29 @@ function EventsPage({
   useEffect(() => {
     load();
   }, [load]);
+  // «#events?share=12» из напоминания: открыть форму с уже выбранным мероприятием
+  useEffect(() => {
+    if (!data || !/^\d+$/.test(prm.share || "")) return;
+    const e = (data.pick || []).find(x => x.id === +prm.share);
+    setShareEv(e || null);
+    setShare(true);
+    try {
+      history.replaceState(null, "", "#events?tab=results");
+    } catch {}
+  }, [data, prm.share]);
   const closeDoc = () => {
-    location.hash = "#events?tab=results";
+    location.hash = evId ? `#events?e=${evId}` : "#events?tab=results";
+  };
+  const openShare = e => {
+    setShareEv(e ? {
+      id: e.id,
+      title: e.title,
+      starts_on: e.starts_on,
+      ends_on: e.ends_on,
+      organizer: e.organizer,
+      place: e.place
+    } : null);
+    setShare(true);
   };
   if (err && !data) return /*#__PURE__*/React.createElement(ErrState, {
     msg: err
@@ -7463,7 +7973,50 @@ function EventsPage({
   });
   const sitesOk = (data.sites || []).filter(s => s.ok_at && !s.error);
   const sitesBad = (data.sites || []).filter(s => s.error);
-  const at = data.collected_at ? fmtDateMsk(data.collected_at) : "";
+  const overlays = /*#__PURE__*/React.createElement(React.Fragment, null, docId && /*#__PURE__*/React.createElement(OverlayBoundary, {
+    name: "event-doc",
+    onClose: closeDoc
+  }, /*#__PURE__*/React.createElement(EvReader, {
+    docId: docId,
+    startPage: +prm.p || 1,
+    onClose: closeDoc
+  })), edit && /*#__PURE__*/React.createElement(OverlayBoundary, {
+    name: "event-edit",
+    onClose: () => setEdit(null)
+  }, /*#__PURE__*/React.createElement(EvEdit, {
+    key: edit.id,
+    d: edit,
+    onClose: () => setEdit(null),
+    onSaved: load
+  })), share && /*#__PURE__*/React.createElement(OverlayBoundary, {
+    name: "event-share",
+    onClose: () => setShare(false)
+  }, /*#__PURE__*/React.createElement(EvShare, {
+    pick: data.pick,
+    canFront: !!data.can_front,
+    meName: me && me.name,
+    initEvent: shareEv,
+    onClose: () => {
+      setShare(false);
+      setShareEv(null);
+    },
+    onSaved: () => {
+      load();
+      location.hash = "#events?tab=results";
+    }
+  })), propose && /*#__PURE__*/React.createElement(OverlayBoundary, {
+    name: "event-propose",
+    onClose: () => setPropose(false)
+  }, /*#__PURE__*/React.createElement(EvPropose, {
+    onClose: () => setPropose(false),
+    onSaved: load
+  })));
+  if (evId && !docId) return /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement(EvEventPage, {
+    key: evId,
+    id: evId,
+    onShare: openShare,
+    onEdit: setEdit
+  }), overlays);
   return /*#__PURE__*/React.createElement("div", {
     className: "fade-in evp"
   }, /*#__PURE__*/React.createElement("div", {
@@ -7481,7 +8034,7 @@ function EventsPage({
     }, "\u041F\u0440\u0435\u0434\u043B\u043E\u0436\u0438\u0442\u044C \u043C\u0435\u0440\u043E\u043F\u0440\u0438\u044F\u0442\u0438\u0435"), /*#__PURE__*/React.createElement("button", {
       type: "button",
       className: "btn btn-primary",
-      onClick: () => setShare(true)
+      onClick: () => openShare(null)
     }, "\u041F\u043E\u0434\u0435\u043B\u0438\u0442\u044C\u0441\u044F \u0438\u0442\u043E\u0433\u0430\u043C\u0438"))
   }), /*#__PURE__*/React.createElement("div", {
     className: "ev-bar"
@@ -7532,7 +8085,8 @@ function EventsPage({
   }, g.items.map(e => /*#__PURE__*/React.createElement(EvRow, {
     key: e.id,
     e: e,
-    today: data.today
+    today: data.today,
+    onChanged: load
   }))))) : /*#__PURE__*/React.createElement(EmptyState, {
     title: "\u0410\u043D\u043E\u043D\u0441\u043E\u0432 \u043F\u043E\u043A\u0430 \u043D\u0435\u0442",
     text: data.collected_at ? "На сайтах организаторов ближайших мероприятий по теме не нашлось." : "Первый сбор с сайтов организаторов ещё не прошёл."
@@ -7547,15 +8101,10 @@ function EventsPage({
   }, "\u0421\u0432\u0435\u0436\u0438\u0435 \u0438\u0442\u043E\u0433\u0438 \u043E\u0442 \u043A\u043E\u043B\u043B\u0435\u0433"), /*#__PURE__*/React.createElement("a", {
     className: "ev-mini",
     href: evDocUrl(docs[0].id)
-  }, /*#__PURE__*/React.createElement("span", {
-    className: "ev-cover"
-  }, /*#__PURE__*/React.createElement("img", {
-    src: `/api/events/doc/${docs[0].id}/page/1?t=1&v=${docs[0].v}`,
-    alt: "",
-    loading: "lazy"
-  }), /*#__PURE__*/React.createElement("span", {
-    className: "pg"
-  }, docs[0].pages, " \u0441\u0442\u0440.")), /*#__PURE__*/React.createElement("span", null, /*#__PURE__*/React.createElement("span", {
+  }, /*#__PURE__*/React.createElement(EvCover, {
+    d: docs[0],
+    thumb: true
+  }), /*#__PURE__*/React.createElement("span", null, /*#__PURE__*/React.createElement("span", {
     className: "ev-mini-t"
   }, docs[0].title), /*#__PURE__*/React.createElement("span", {
     className: "ev-meta"
@@ -7614,48 +8163,16 @@ function EventsPage({
   }, "\u0438\u0442\u043E\u0433\u043E\u0432 \u043E\u0442 \u043A\u043E\u043B\u043B\u0435\u0433 \u043F\u043E\u043A\u0430 \u043D\u0435\u0442 \u2014 \u0435\u0441\u043B\u0438 \u0432\u044B \u0442\u0430\u043C \u0431\u044B\u043B\u0438, ", /*#__PURE__*/React.createElement("button", {
     type: "button",
     className: "ev-lnk",
-    onClick: () => setShare(true)
+    onClick: () => openShare(null)
   }, "\u043F\u043E\u0434\u0435\u043B\u0438\u0442\u0435\u0441\u044C"))), /*#__PURE__*/React.createElement("div", {
     className: "surface ev-list"
   }, past.slice(0, 12).map(e => /*#__PURE__*/React.createElement(EvRow, {
     key: e.id,
     e: e,
     today: data.today,
-    past: true
-  }))))), docId && /*#__PURE__*/React.createElement(OverlayBoundary, {
-    name: "event-doc",
-    onClose: closeDoc
-  }, /*#__PURE__*/React.createElement(EvReader, {
-    docId: docId,
-    startPage: +prm.p || 1,
-    onClose: closeDoc
-  })), edit && /*#__PURE__*/React.createElement(OverlayBoundary, {
-    name: "event-edit",
-    onClose: () => setEdit(null)
-  }, /*#__PURE__*/React.createElement(EvEdit, {
-    key: edit.id,
-    d: edit,
-    onClose: () => setEdit(null),
-    onSaved: load
-  })), share && /*#__PURE__*/React.createElement(OverlayBoundary, {
-    name: "event-share",
-    onClose: () => setShare(false)
-  }, /*#__PURE__*/React.createElement(EvShare, {
-    pick: data.pick,
-    canFront: !!data.can_front,
-    meName: me && me.name,
-    onClose: () => setShare(false),
-    onSaved: () => {
-      load();
-      location.hash = "#events?tab=results";
-    }
-  })), propose && /*#__PURE__*/React.createElement(OverlayBoundary, {
-    name: "event-propose",
-    onClose: () => setPropose(false)
-  }, /*#__PURE__*/React.createElement(EvPropose, {
-    onClose: () => setPropose(false),
-    onSaved: load
-  })));
+    past: true,
+    onChanged: load
+  }))))), overlays);
 }
 function OverviewPage() {
   const [dg, setDg] = useState(null);
@@ -17541,6 +18058,7 @@ function ChartCanvas({
 
 // ─── ToolsTimeline (для quick-mode) — без emoji, monospace lineage ────────
 const TOOL_LABELS = {
+  event_reports: "Итоги мероприятий",
   get_market_offers: "Рынок предложений",
   get_sber_vs_market: "Сбер vs рынок",
   get_reviews_analysis: "Анализ отзывов",
@@ -31868,7 +32386,7 @@ const ocDate = s => s ? new Date(s).toLocaleDateString("ru", {
 // разделы «Пульса» и прежние ключи вкладок: уведомления сервера (#pulse?tab=inbox,
 // #pulse?tab=ai) и сохранённый выбор в localStorage живут дольше старого интерфейса
 // «Сеть ВСП» — только владельцу (PU2_OWNER): раздел «Аудит сети ВСП» в закрытом доступе
-const PU2_SECTIONS = [["overview", "Сводка"], ["people", "Люди"], ["quality", "Качество ИИ"], ["inbox", "Обращения"], ["systems", "Системы"], ["results", "Итоги"], ["vsp", "Сеть ВСП"]];
+const PU2_SECTIONS = [["overview", "Сводка"], ["people", "Люди"], ["quality", "Качество ИИ"], ["inbox", "Обращения"], ["systems", "Системы"], ["results", "Итоги"], ["events", "Мероприятия"], ["vsp", "Сеть ВСП"]];
 const PU2_OWNER = new Set(["vsp"]);
 const PU_ALIAS = {
   people: "people",
@@ -31883,7 +32401,8 @@ const PU_ALIAS = {
   quality: "quality",
   systems: "systems",
   results: "results",
-  vsp: "vsp"
+  vsp: "vsp",
+  events: "events"
 };
 const puSection = k => PU_ALIAS[String(k || "")] || "overview";
 // службы ленты состояния — в этом порядке и в «Сводке», и в «Системах»
@@ -39897,7 +40416,8 @@ function PulsePage({
     inbox: PuInboxSec,
     systems: PuSystemsSec,
     results: PuResultsSec,
-    vsp: PuVspSec
+    vsp: PuVspSec,
+    events: PuEventsSec
   }[section]) || PuOverview;
   const palPick = it => {
     if (it.go) go(it.go);else if (it.person) openPerson(it.person);else if (it.ticket) openTicket(it.ticket);else if (it.report) openReport(it.report);
