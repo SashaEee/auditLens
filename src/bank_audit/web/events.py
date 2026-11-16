@@ -1,0 +1,476 @@
+"""«Мероприятия» раздела «Новостные обзоры»: анонсы и итоги от коллег.
+
+Анонсы собирает digest/events_src.py с сайтов организаторов и календарей; здесь
+они ложатся в базу со склейкой повторов. Итоги — журнал или отчёт коллеги в PDF:
+при приёме из файла достаём текст и ссылки (pypdf) и рисуем страницы картинками
+(pypdfium2, ставится вместе с pdfplumber), чтобы читать прямо в сервисе — на
+любом устройстве и без внешних библиотек просмотра.
+
+Что откуда — не смешиваем: у мероприятия видно, с какого сайта оно взято и
+когда сайт последний раз его показывал; у итогов — кто из коллег автор (имя
+берётся из профиля, в коде имён нет). Прошедшее мероприятие в анонсы не попадает.
+"""
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import logging
+import re
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import text
+
+from .. import db
+from ..digest import events_src as src
+
+log = logging.getLogger(__name__)
+MSK = ZoneInfo("Europe/Moscow")
+MAX_PDF = 20 * 1024 * 1024
+MAX_PAGES = 80
+PAGE_W, THUMB_W = 1400, 260          # ширина картинки страницы и миниатюры, px
+FRONT_DAYS = 7                       # сколько дней свежие итоги стоят на главной
+PAST_DAYS = 90                       # «Прошли недавно»
+COLLECT_EVERY_H = 20
+
+
+class DocError(ValueError):
+    """Файл не принят: причина словами."""
+
+
+def today_msk() -> date:
+    return datetime.now(MSK).date()
+
+
+def _rows(sql: str, p: dict | None = None) -> list[dict]:
+    with db.session() as s:
+        return [dict(r) for r in s.execute(text(sql), p or {}).mappings().all()]
+
+
+def _one(sql: str, p: dict | None = None) -> dict | None:
+    r = _rows(sql, p)
+    return r[0] if r else None
+
+
+# ── сбор анонсов ────────────────────────────────────────────────────────────
+def upsert_found(site: dict, items: list[dict], today: date | None = None) -> dict:
+    """Записать найденное на сайте. Повтор — та же дата начала (±1 день) и близкое
+    название: тогда мероприятию добавляется источник, а недостающие поля дополняются.
+    Сайт организатора главнее каталога: его название, место и ссылка замещают прежние."""
+    today = today or today_msk()
+    new = merged = seen = 0
+    for it in items:
+        if it["ends_on"] < today - timedelta(days=PAST_DAYS):
+            continue
+        norm = src.norm_title(it["title"])
+        with db.session() as s:
+            known = s.execute(text("""SELECT event_id FROM industry_event_source
+                                       WHERE source = :s AND url = :u"""),
+                              {"s": site["key"], "u": it["url"]}).scalar()
+            if known:
+                s.execute(text("""UPDATE industry_event_source SET last_seen = now(), title = :t
+                                   WHERE source = :s AND url = :u"""),
+                          {"s": site["key"], "u": it["url"], "t": it["title"]})
+                # сайт мог перенести мероприятие — даты берём с него, если он один источник
+                s.execute(text("""UPDATE industry_event e SET starts_on = :a, ends_on = :b, updated_at = now()
+                                   WHERE event_id = :id AND (starts_on, ends_on) IS DISTINCT FROM (:a, :b)
+                                     AND (SELECT count(*) FROM industry_event_source x
+                                           WHERE x.event_id = e.event_id) = 1"""),
+                          {"id": known, "a": it["starts_on"], "b": it["ends_on"]})
+                s.commit()
+                seen += 1
+                continue
+            cand = s.execute(text("""SELECT event_id, norm, title, organizer, place, url, note FROM industry_event
+                                      WHERE starts_on BETWEEN :a AND :b AND hidden_at IS NULL"""),
+                             {"a": it["starts_on"] - timedelta(days=1),
+                              "b": it["starts_on"] + timedelta(days=1)}).mappings().all()
+            hit = next((c for c in cand if src.same_event(norm, c["norm"])), None)
+            if hit:
+                eid = hit["event_id"]
+                if site.get("aggregator"):
+                    # каталог не переписывает то, что сказал организатор; название берём у него,
+                    # только если оно заметно короче прежнего («10-я ежегодная практическая…» → суть)
+                    if len(it["title"]) + 12 < len(hit["title"]) and not s.execute(text(
+                            """SELECT 1 FROM industry_event_source WHERE event_id = :id AND source = ANY(:own)"""),
+                            {"id": eid, "own": [x["key"] for x in src.SITES if not x.get("aggregator")]}).scalar():
+                        s.execute(text("UPDATE industry_event SET title = :t, norm = :n WHERE event_id = :id"),
+                                  {"t": it["title"], "n": norm, "id": eid})
+                    s.execute(text("""UPDATE industry_event SET
+                                        place = COALESCE(NULLIF(place, ''), NULLIF(:pl, '')),
+                                        organizer = COALESCE(NULLIF(organizer, ''), NULLIF(:org, '')),
+                                        note = COALESCE(NULLIF(note, ''), NULLIF(:note, '')),
+                                        topical = topical OR :top, updated_at = now()
+                                      WHERE event_id = :id"""),
+                              {"id": eid, "pl": it["place"], "org": it["organizer"], "note": it["note"],
+                               "top": it["topical"]})
+                else:
+                    s.execute(text("""UPDATE industry_event SET title = :t, norm = :n, url = :u,
+                                        place = COALESCE(NULLIF(:pl, ''), place), online = :on,
+                                        organizer = COALESCE(NULLIF(:org, ''), organizer),
+                                        note = COALESCE(NULLIF(:note, ''), note),
+                                        starts_on = :a, ends_on = :b, topical = :top, updated_at = now()
+                                      WHERE event_id = :id"""),
+                              {"id": eid, "t": it["title"], "n": norm, "u": it["url"], "pl": it["place"],
+                               "on": it["online"], "org": it["organizer"], "note": it["note"],
+                               "a": it["starts_on"], "b": it["ends_on"], "top": it["topical"]})
+                merged += 1
+            else:
+                eid = s.execute(text("""INSERT INTO industry_event
+                        (title, starts_on, ends_on, place, online, organizer, url, note, topical, norm)
+                        VALUES (:t, :a, :b, :pl, :on, :org, :u, :note, :top, :n) RETURNING event_id"""),
+                                {"t": it["title"], "a": it["starts_on"], "b": it["ends_on"], "pl": it["place"],
+                                 "on": it["online"], "org": it["organizer"], "u": it["url"], "note": it["note"],
+                                 "top": it["topical"], "n": norm}).scalar()
+                new += 1
+            s.execute(text("""INSERT INTO industry_event_source (source, url, event_id, title)
+                               VALUES (:s, :u, :id, :t) ON CONFLICT (source, url) DO NOTHING"""),
+                      {"s": site["key"], "u": it["url"], "id": eid, "t": it["title"]})
+            s.commit()
+    return {"found": len(items), "new": new, "merged": merged, "seen": seen}
+
+
+def _setting(key: str, value: dict | None = None) -> dict:
+    with db.session() as s:
+        if value is not None:
+            s.execute(text("""INSERT INTO app_setting (key, value, updated_at, updated_by)
+                               VALUES (:k, CAST(:v AS jsonb), now(), 'events')
+                               ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now(),
+                                                               updated_by = EXCLUDED.updated_by"""),
+                      {"k": key, "v": json.dumps(value, ensure_ascii=False)})
+            s.commit()
+            return value
+        v = s.execute(text("SELECT value FROM app_setting WHERE key = :k"), {"k": key}).scalar()
+    if isinstance(v, str):
+        try:
+            v = json.loads(v)
+        except ValueError:
+            v = None
+    return v if isinstance(v, dict) else {}
+
+
+def collect(force: bool = False) -> dict:
+    """Прочитать все сайты и записать найденное. Состояние (когда читали, что вышло) —
+    в app_setting: по нему интерфейс честно говорит, какой сайт сегодня не открылся."""
+    st = _setting("events_collect")
+    now = datetime.now(MSK)
+    if not force and st.get("at"):
+        try:
+            if now - datetime.fromisoformat(st["at"]) < timedelta(hours=COLLECT_EVERY_H):
+                return {"skipped": True}
+        except ValueError:
+            pass
+    sites = dict(st.get("sites") or {})
+    total = {"new": 0, "merged": 0}
+    for site in src.SITES:
+        items, err = src.fetch_site(site, now.date())
+        prev = sites.get(site["key"]) or {}
+        if err:
+            sites[site["key"]] = {**prev, "error": err, "tried_at": now.isoformat(timespec="minutes")}
+            log.warning("[events] %s: %s", site["key"], err)
+            continue
+        r = upsert_found(site, items, now.date())
+        total["new"] += r["new"]
+        total["merged"] += r["merged"]
+        sites[site["key"]] = {"ok_at": now.isoformat(timespec="minutes"), "found": r["found"], "error": None}
+    _setting("events_collect", {"at": now.isoformat(timespec="minutes"), "sites": sites})
+    log.info("[events] сбор анонсов: %s", total)
+    return {**total, "sites": sites}
+
+
+async def events_background_loop() -> None:
+    """Анонсы — раз в сутки; проверка раз в час, первый проход через три минуты после старта."""
+    import asyncio
+    await asyncio.sleep(180)
+    while True:
+        try:
+            await asyncio.to_thread(collect)
+        except Exception:  # noqa: BLE001 — нет таблиц или сети: раздел живёт на том, что собрано
+            log.warning("[events] сбор анонсов не прошёл", exc_info=True)
+        await asyncio.sleep(3600)
+
+
+# ── приём PDF ───────────────────────────────────────────────────────────────
+def read_pdf(data: bytes) -> dict:
+    """Текст и ссылки по страницам, картинки страниц. Ссылки — с местом на странице
+    в долях её размера: интерфейс кладёт их поверх картинки."""
+    if not data.startswith(b"%PDF"):
+        raise DocError("Это не PDF. Сохраните документ в PDF и приложите снова.")
+    if len(data) > MAX_PDF:
+        raise DocError("Файл больше 20 МБ.")
+    from pypdf import PdfReader
+    try:
+        rd = PdfReader(io.BytesIO(data))
+        n = len(rd.pages)
+    except Exception as e:  # noqa: BLE001
+        raise DocError("PDF не читается: файл повреждён или защищён паролем.") from e
+    if not 0 < n <= MAX_PAGES:
+        raise DocError(f"В документе {n} страниц, принимаем до {MAX_PAGES}.")
+    texts, links = [], []
+    for i, pg in enumerate(rd.pages):
+        try:
+            texts.append((pg.extract_text() or "").strip())
+        except Exception:  # noqa: BLE001 — страница-картинка: текста нет
+            texts.append("")
+        w, h = float(pg.mediabox.width) or 1.0, float(pg.mediabox.height) or 1.0
+        for a in (pg.get("/Annots") or []):
+            try:
+                a = a.get_object()
+                uri, rc = (a.get("/A") or {}).get("/URI"), a.get("/Rect")
+                if not uri or not rc or not str(uri).lower().startswith(("http://", "https://")):
+                    continue
+                x1, y1, x2, y2 = (float(v) for v in rc)
+                links.append({"p": i + 1, "u": str(uri)[:800],
+                              "l": round(min(x1, x2) / w * 100, 2), "t": round((1 - max(y1, y2) / h) * 100, 2),
+                              "w": round(abs(x2 - x1) / w * 100, 2), "h": round(abs(y2 - y1) / h * 100, 2)})
+            except Exception:  # noqa: BLE001 — кривая аннотация не мешает остальным
+                continue
+    title = ""
+    try:
+        title = str((rd.metadata or {}).get("/Title") or "").strip()
+    except Exception:  # noqa: BLE001
+        pass
+    return {"pages": n, "text": texts, "links": links, "title": title, "images": render_pages(data)}
+
+
+def render_pages(data: bytes) -> list[dict]:
+    import pypdfium2 as pdfium
+    out = []
+    pdf = pdfium.PdfDocument(data)
+    try:
+        for i in range(len(pdf)):
+            page = pdf[i]
+            wpt = page.get_width() or 595.0
+            img = page.render(scale=PAGE_W / wpt).to_pil().convert("RGB")
+            big, small = io.BytesIO(), io.BytesIO()
+            img.save(big, "JPEG", quality=84, optimize=True)
+            th = img.copy()
+            th.thumbnail((THUMB_W, THUMB_W * 3))
+            th.save(small, "JPEG", quality=78, optimize=True)
+            out.append({"n": i + 1, "w": img.width, "h": img.height,
+                        "img": big.getvalue(), "thumb": small.getvalue()})
+    finally:
+        pdf.close()
+    return out
+
+
+def _sections(texts: list[str]) -> list[str]:
+    """Подпись страницы для содержания: первая содержательная строка её текста."""
+    out = []
+    for i, t in enumerate(texts):
+        lines = [x.strip() for x in t.splitlines() if len(x.strip()) > 3]
+        # верхний колонтитул повторяется на каждой странице — в нём рубрика стоит последней
+        head = lines[0] if lines else ""
+        label = ""
+        if i == 0:
+            label = "Обложка"
+        elif head:
+            m = re.search(r"(?:·|—|\|)\s*итоги\s+\d{4}\s+(.{3,40})$", head, re.I)
+            label = (m.group(1) if m else (lines[1] if len(lines) > 1 else head)).strip()
+        label = re.sub(r"\s+", " ", label)[:48]
+        out.append(label[:1].upper() + label[1:].lower() if label.isupper() else label)
+    return out
+
+
+def add_doc(*, data: bytes, filename: str, event_id: int, authors: list[str], created_by: str,
+            title: str = "", annotation: str = "", highlights: list[str] | None = None,
+            kind: str = "journal", front_days: int = FRONT_DAYS, publish: bool = True) -> dict:
+    """Принять журнал или отчёт. Авторы — логины коллег; имена покажет интерфейс из профилей."""
+    info = read_pdf(data)
+    sha = hashlib.sha256(data).hexdigest()
+    if not _one("SELECT 1 AS x FROM industry_event WHERE event_id = :e", {"e": event_id}):
+        raise DocError("Мероприятие не найдено.")
+    dup = _one("""SELECT doc_id FROM industry_event_doc
+                   WHERE sha256 = :s AND event_id = :e AND status <> 'withdrawn'""", {"s": sha, "e": event_id})
+    if dup:
+        raise DocError(f"Этот файл уже опубликован (документ {dup['doc_id']}).")
+    name = re.split(r"[\\/]", filename or "document.pdf")[-1][:160]
+    day = today_msk()
+    with db.session() as s:
+        doc_id = s.execute(text("""
+            INSERT INTO industry_event_doc (event_id, kind, title, annotation, highlights, filename, size, sha256,
+                                            pages, sections, links, page_text, data, status, created_by,
+                                            published_at, front_until)
+            VALUES (:e, :k, :t, :a, CAST(:h AS jsonb), :f, :sz, :sha, :p, CAST(:sec AS jsonb),
+                    CAST(:l AS jsonb), CAST(:pt AS jsonb), :d, :st, :by, :pub, :fu)
+            RETURNING doc_id"""),
+            {"e": event_id, "k": kind, "t": (title or info["title"] or name)[:300], "a": annotation.strip() or None,
+             "h": json.dumps([x.strip() for x in (highlights or []) if x.strip()][:6], ensure_ascii=False),
+             "f": name, "sz": len(data), "sha": sha, "p": info["pages"],
+             "sec": json.dumps(_sections(info["text"]), ensure_ascii=False),
+             "l": json.dumps(info["links"], ensure_ascii=False),
+             "pt": json.dumps(info["text"], ensure_ascii=False), "d": data,
+             "st": "published" if publish else "draft", "by": created_by,
+             "pub": datetime.now(MSK) if publish else None,
+             "fu": day + timedelta(days=front_days) if publish and front_days > 0 else None}).scalar()
+        for im in info["images"]:
+            s.execute(text("""INSERT INTO industry_event_doc_page (doc_id, n, w, h, img, thumb)
+                               VALUES (:d, :n, :w, :h, :img, :th)"""),
+                      {"d": doc_id, "n": im["n"], "w": im["w"], "h": im["h"], "img": im["img"], "th": im["thumb"]})
+        for u in dict.fromkeys(a for a in authors if a):
+            s.execute(text("""INSERT INTO industry_event_person (event_id, username, role, doc_id)
+                               VALUES (:e, :u, 'author', :d) ON CONFLICT DO NOTHING"""),
+                      {"e": event_id, "u": u, "d": doc_id})
+        s.commit()
+    return {"doc_id": doc_id, "pages": info["pages"], "links": len(info["links"])}
+
+
+# ── выдача ──────────────────────────────────────────────────────────────────
+def _people(event_ids: list[int]) -> dict[int, list[dict]]:
+    if not event_ids:
+        return {}
+    out: dict[int, list[dict]] = {}
+    for r in _rows("""SELECT p.event_id, p.doc_id, p.role, p.username,
+                             COALESCE(NULLIF(u.display_name, ''), p.username) AS name
+                        FROM industry_event_person p LEFT JOIN app_user u USING (username)
+                       WHERE p.event_id = ANY(:ids) ORDER BY p.created_at, p.username""", {"ids": event_ids}):
+        out.setdefault(r["event_id"], []).append(r)
+    return out
+
+
+def _ev(r: dict) -> dict:
+    labels = [src.SITE_LABEL.get(k, k) for k in (r.get("sources") or []) if k]
+    return {"id": r["event_id"], "title": r["title"], "starts_on": r["starts_on"].isoformat(),
+            "ends_on": r["ends_on"].isoformat(), "place": r["place"] or "", "online": bool(r["online"]),
+            "organizer": r["organizer"] or "", "url": r["url"] or "", "note": r["note"] or "",
+            "topical": bool(r["topical"]), "sources": list(dict.fromkeys(labels)),
+            "by_colleague": bool(r.get("added_by"))}
+
+
+_EV_SQL = """SELECT e.*, (SELECT array_agg(DISTINCT x.source) FROM industry_event_source x
+                           WHERE x.event_id = e.event_id) AS sources
+               FROM industry_event e WHERE e.hidden_at IS NULL"""
+
+
+def _doc(r: dict, people: list[dict]) -> dict:
+    return {"id": r["doc_id"], "kind": r["kind"], "title": r["title"], "annotation": r["annotation"] or "",
+            "highlights": r["highlights"] or [], "pages": r["pages"], "filename": r["filename"],
+            "size": r["size"], "v": r["sha256"][:10],
+            "published_at": r["published_at"].isoformat() if r["published_at"] else None,
+            "fresh": bool(r["front_until"] and r["front_until"] >= today_msk()),
+            "authors": [{"name": p["name"]} for p in people if p["role"] == "author" and p["doc_id"] == r["doc_id"]]}
+
+
+_DOC_COLS = """d.doc_id, d.event_id, d.kind, d.title, d.annotation, d.highlights, d.pages, d.filename, d.size,
+               d.sha256, d.published_at, d.front_until"""
+
+
+def listing() -> dict:
+    """Всё для страницы «Мероприятия»: анонсы, итоги от коллег, недавно прошедшие, состояние сайтов."""
+    day = today_msk()
+    evs = _rows(_EV_SQL + " AND e.ends_on >= :d ORDER BY e.starts_on, e.ends_on, e.event_id",
+                {"d": day - timedelta(days=PAST_DAYS)})
+    docs = _rows(f"""SELECT {_DOC_COLS} FROM industry_event_doc d
+                      WHERE d.status = 'published' ORDER BY d.published_at DESC""")
+    ev_ids = list({d["event_id"] for d in docs})
+    with_doc = {r["event_id"]: r for r in (_rows(_EV_SQL + " AND e.event_id = ANY(:ids)", {"ids": ev_ids})
+                                           if ev_ids else [])}
+    ppl = _people(ev_ids)
+    st = _setting("events_collect")
+    sites = []
+    for s in src.SITES:
+        x = (st.get("sites") or {}).get(s["key"]) or {}
+        sites.append({"key": s["key"], "label": s["label"], "url": s["url"], "ok_at": x.get("ok_at"),
+                      "error": bool(x.get("error")), "tried_at": x.get("tried_at")})
+    return {"today": day.isoformat(),
+            "upcoming": [_ev(e) for e in evs if e["ends_on"] >= day],
+            "past": [_ev(e) for e in reversed(evs) if e["ends_on"] < day and e["event_id"] not in with_doc
+                     and e["topical"]][:40],
+            "docs": [{**_doc(d, ppl.get(d["event_id"], [])), "event": _ev(with_doc[d["event_id"]])}
+                     for d in docs if d["event_id"] in with_doc],
+            "sites": sites, "collected_at": st.get("at")}
+
+
+def front() -> dict:
+    """Для главной страницы «Новостных обзоров»: ближайшие по теме и свежие итоги.
+    Пусто и то и другое — плашки нет."""
+    day = today_msk()
+    # на главную — только надёжное: с сайта организатора (регулятор, ассоциация), добавленное
+    # коллегой или подтверждённое двумя сайтами; одиночная строка каталога остаётся в разделе
+    own = [x["key"] for x in src.SITES if not x.get("aggregator")]
+    up = _rows(_EV_SQL + """ AND e.ends_on >= :d AND e.starts_on <= :lim AND e.topical
+                            AND (e.added_by IS NOT NULL
+                                 OR EXISTS (SELECT 1 FROM industry_event_source x
+                                             WHERE x.event_id = e.event_id AND x.source = ANY(:own))
+                                 OR (SELECT count(DISTINCT x.source) FROM industry_event_source x
+                                      WHERE x.event_id = e.event_id) > 1)
+                            ORDER BY e.starts_on, e.ends_on, e.event_id LIMIT 3""",
+               {"d": day, "lim": day + timedelta(days=45), "own": own})
+    docs = _rows(f"""SELECT {_DOC_COLS} FROM industry_event_doc d
+                      WHERE d.status = 'published' AND d.front_until >= :d
+                      ORDER BY d.published_at DESC LIMIT 2""", {"d": day})
+    ev_ids = list({d["event_id"] for d in docs})
+    evs = {r["event_id"]: r for r in (_rows(_EV_SQL + " AND e.event_id = ANY(:ids)", {"ids": ev_ids})
+                                      if ev_ids else [])}
+    ppl = _people(ev_ids)
+    return {"today": day.isoformat(), "upcoming": [_ev(e) for e in up],
+            "docs": [{**_doc(d, ppl.get(d["event_id"], [])), "event": _ev(evs[d["event_id"]])}
+                     for d in docs if d["event_id"] in evs]}
+
+
+def doc_meta(doc_id: int, admin: bool = False) -> dict | None:
+    r = _one(f"""SELECT {_DOC_COLS}, d.sections, d.links, d.status FROM industry_event_doc d
+                  WHERE d.doc_id = :id""", {"id": doc_id})
+    if not r or (r["status"] != "published" and not admin):
+        return None
+    ev = _one(_EV_SQL + " AND e.event_id = :e", {"e": r["event_id"]})
+    sizes = _rows("SELECT n, w, h FROM industry_event_doc_page WHERE doc_id = :id ORDER BY n", {"id": doc_id})
+    out = _doc(r, _people([r["event_id"]]).get(r["event_id"], []))
+    out.update(sections=r["sections"] or [], links=r["links"] or [], sizes=sizes, event=_ev(ev) if ev else None)
+    return out
+
+
+def doc_page(doc_id: int, n: int, thumb: bool = False, admin: bool = False) -> bytes | None:
+    col = "thumb" if thumb else "img"
+    r = _one(f"""SELECT p.{col} AS b FROM industry_event_doc_page p JOIN industry_event_doc d USING (doc_id)
+                  WHERE p.doc_id = :id AND p.n = :n AND (d.status = 'published' OR :adm)""",
+             {"id": doc_id, "n": n, "adm": admin})
+    return bytes(r["b"]) if r else None
+
+
+def doc_file(doc_id: int, admin: bool = False) -> dict | None:
+    r = _one("""SELECT filename, data FROM industry_event_doc
+                 WHERE doc_id = :id AND (status = 'published' OR :adm)""", {"id": doc_id, "adm": admin})
+    return {"name": r["filename"], "data": bytes(r["data"])} if r else None
+
+
+# ── письмо «Выпуск дня» и колокольчик ───────────────────────────────────────
+def brief_docs(day: date, claim: bool = False) -> list[dict]:
+    """Итоги от коллег для письма-выпуска: каждый документ входит в письма одного дня —
+    первого после публикации. claim — письмо действительно собирается к отправке."""
+    try:
+        if claim:
+            with db.session() as s:
+                s.execute(text("""UPDATE industry_event_doc SET mailed_on = :d
+                                   WHERE status = 'published' AND mailed_on IS NULL"""), {"d": day})
+                s.commit()
+        rows = _rows(f"""SELECT {_DOC_COLS} FROM industry_event_doc d
+                          WHERE d.status = 'published' AND (d.mailed_on = :d OR (d.mailed_on IS NULL AND NOT :c))
+                          ORDER BY d.published_at DESC LIMIT 3""", {"d": day, "c": claim})
+        ev_ids = list({d["event_id"] for d in rows})
+        evs = {r["event_id"]: r for r in (_rows(_EV_SQL + " AND e.event_id = ANY(:ids)", {"ids": ev_ids})
+                                          if ev_ids else [])}
+        ppl = _people(ev_ids)
+        return [{**_doc(d, ppl.get(d["event_id"], [])), "event": _ev(evs[d["event_id"]])}
+                for d in rows if d["event_id"] in evs]
+    except Exception:  # noqa: BLE001 — до миграции таблиц нет: письмо уходит без блока
+        log.warning("[events] итоги для письма не собраны", exc_info=True)
+        return []
+
+
+def announce(doc_id: int, actor: str) -> int:
+    """Одно уведомление в колокольчик всем, кто заходил за последние полгода (кроме авторов)."""
+    from . import notices
+    d = doc_meta(doc_id)
+    if not d:
+        return 0
+    skip = {r["username"] for r in _rows("""SELECT username FROM industry_event_person
+                                             WHERE doc_id = :d AND role = 'author'""", {"d": doc_id})}
+    users = [r["username"] for r in _rows("""SELECT username FROM app_user
+                                              WHERE last_seen_at > now() - interval '180 days'""")
+             if r["username"] not in skip]
+    names = [a["name"] for a in d["authors"]]
+    notices.notify(users, "event_doc", actor=actor, link=f"#events?doc={doc_id}",
+                   ref={"doc_id": doc_id, "title": d["title"], "pages": d["pages"], "authors": names,
+                        "event": (d.get("event") or {}).get("title")})
+    return len(users)

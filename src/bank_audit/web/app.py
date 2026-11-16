@@ -59,6 +59,7 @@ async def lifespan(app: FastAPI):
                                     newsflow_background_loop, update_background_loop)
     from ..rag import ingest_queue
     from .mail_delivery import mail_background_loop
+    from .events import events_background_loop
     from ..loophole.parsers.scheduler import (
         ENABLED as PARSER_SCHED_ENABLED,
         parser_scheduler_loop,
@@ -88,6 +89,8 @@ async def lifespan(app: FastAPI):
         asyncio.create_task(mail_background_loop()),
         # ночной обход ключевых страниц сайтов банков → архив базы знаний (ДАН-02)
         asyncio.create_task(kb_crawl_background_loop()),
+        # анонсы отраслевых мероприятий: сайты организаторов и календарей, раз в сутки
+        asyncio.create_task(events_background_loop()),
     ]
     # «Пульс» → «Итоги»: ночная разметка новых запросов по направлениям аудита
     if os.getenv("OUTCOMES_LABEL_ENABLED", "1") == "1":
@@ -1463,6 +1466,67 @@ def overview_research(limit: int = Query(8, ge=1, le=20)):
     return {"items": items,
             "sources": [{"key": s["key"], "label": news_source_label(s["key"]), "url": s["url"]}
                         for s in SOURCES if s.get("tag") == "research"]}
+
+
+# ── «Мероприятия»: анонсы и итоги от коллег (web/events.py) ─────────────────
+def _events_guard(fn, empty):
+    """Раздел не должен ронять страницу: до миграции или при сбое базы — пустой ответ."""
+    try:
+        return fn()
+    except Exception:  # noqa: BLE001
+        log.warning("events: данные не собраны", exc_info=True)
+        return empty
+
+
+@app.get("/api/overview/events")
+def overview_events():
+    """Плашка «Анонс мероприятий» и запись «Итоги от коллег» на главной «Новостных обзоров»."""
+    from . import events
+    return _events_guard(events.front, {"upcoming": [], "docs": []})
+
+
+@app.get("/api/events")
+def events_listing():
+    from . import events
+    return _events_guard(events.listing, {"upcoming": [], "past": [], "docs": [], "sites": []})
+
+
+@app.get("/api/events/doc/{doc_id}")
+def events_doc(doc_id: int, user: CurrentUser = Depends(get_current_user)):
+    from . import events
+    d = events.doc_meta(doc_id, telemetry.is_admin(user.username))
+    if not d:
+        raise HTTPException(404, "документ не найден")
+    return d
+
+
+@app.get("/api/events/doc/{doc_id}/page/{n}")
+def events_doc_page(doc_id: int, n: int, t: int = 0, user: CurrentUser = Depends(get_current_user)):
+    """Страница журнала картинкой (t=1 — миниатюра). Адрес несёт отпечаток файла (?v=…),
+    поэтому браузер хранит её долго: при замене файла адрес сменится."""
+    from . import events
+    b = events.doc_page(doc_id, n, bool(t), telemetry.is_admin(user.username))
+    if not b:
+        raise HTTPException(404, "страница не найдена")
+    return Response(content=b, media_type="image/jpeg", headers={
+        "Cache-Control": "private, max-age=604800, immutable", "X-Content-Type-Options": "nosniff"})
+
+
+@app.get("/api/events/doc/{doc_id}/file")
+def events_doc_file(doc_id: int, user: CurrentUser = Depends(get_current_user)):
+    """Скачать исходный PDF."""
+    from urllib.parse import quote as _quote
+    from . import events
+    f = events.doc_file(doc_id, telemetry.is_admin(user.username))
+    if not f:
+        raise HTTPException(404, "документ не найден")
+    try:
+        userdata.log_event(user.username, "event_doc_download", {"doc_id": doc_id})
+    except Exception:  # noqa: BLE001 — журнал не мешает скачиванию
+        pass
+    return Response(content=f["data"], media_type="application/pdf", headers={
+        "Content-Disposition": f"attachment; filename=\"auditlens.pdf\"; filename*=UTF-8''{_quote(f['name'])}",
+        "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"})
 
 
 class DigestRefreshRequest(BaseModel):

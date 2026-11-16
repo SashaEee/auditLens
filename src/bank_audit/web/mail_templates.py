@@ -823,6 +823,29 @@ def render_digest(ns: list[dict], now=None, name: str = "", private: bool = Fals
             "thread": None}
 
 
+def event_byline(ev: dict) -> str:
+    """«Имя Фамилия делится итогами: мероприятие, дата» — в настоящем времени, чтобы не
+    угадывать род по имени; имена приходят из профилей, больше трёх не перечисляем."""
+    names = [a.get("name") for a in ev.get("authors") or [] if a.get("name")]
+    e = ev.get("event") or {}
+    what = e.get("title") or ""
+    if e.get("starts_on"):
+        try:
+            a, b = (datetime.fromisoformat(e[k]) for k in ("starts_on", "ends_on"))
+            what += f", {a.day}–{b.day} {_MON_FULL[b.month - 1]}" if a.month == b.month and a.day != b.day \
+                else f", {a.day} {_MON_FULL[a.month - 1]}" + (f" — {b.day} {_MON_FULL[b.month - 1]}" if b != a else "")
+        except (ValueError, KeyError):
+            pass
+    if e.get("organizer") and e["organizer"].lower() not in what.lower():
+        what += f" · {e['organizer']}"
+    if not names:
+        return what
+    if len(names) > 3:
+        names = names[:2] + [f"ещё {len(names) - 2}"]
+    who = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " и " + names[-1]
+    return f"{who} {'делится' if len(names) == 1 else 'делятся'} итогами: {what}" if what else who
+
+
 def go_url(target: str, src: str = "brief") -> str:
     """Ссылка из письма: цель — в query (?go=), а не в #якоре: якорь теряется,
     если по дороге система входа попросит войти заново (аудит 03.10, sh-11).
@@ -904,6 +927,31 @@ def render_brief(d: dict, now=None, name: str = "", private: bool = False) -> di
                  + (f'<div style="margin:6px 0 0;{_font(13, 19, INK3, 400)}">{_e(iss["note"])}</div>'
                     if iss.get("note") else "") + "</div>")
         lines += [head, iss.get("note") or "", ""]
+    # итоги мероприятия от коллег — сразу под поводом дня: это весть от своих, а не из ленты
+    for ev in d.get("events") or []:
+        e_url = go_url(f"events?doc={ev['id']}")
+        if private:
+            body += (_rubric("Итоги от коллег")
+                     + _p(f'В AuditLens появились итоги мероприятия от коллег. '
+                          f'<a href="{_e(e_url)}" target="_blank" style="color:{LINK};text-decoration:none">'
+                          f'Открыть</a>', top=10))
+            lines += ["В AuditLens появились итоги мероприятия от коллег.", ""]
+            continue
+        who = event_byline(ev)
+        kind = "Журнал" if ev.get("kind") == "journal" else "Отчёт"
+        pages = int(ev.get("pages") or 0)
+        meta = f"{kind} · {pages} {_plural(pages, 'страница', 'страницы', 'страниц')}" if pages else kind
+        body += (_rubric("Итоги от коллег")
+                 + f'<a href="{_e(e_url)}" target="_blank" style="display:block;padding:14px 0 0;text-decoration:none">'
+                 + (f'<div style="{_font(14, 20, INK2)}">{_e(who)}</div>' if who else "")
+                 + f'<div style="margin:4px 0 0;font-family:{SERIF};font-size:20px;line-height:26px;color:{INK}">'
+                   f'{_e(ev.get("title") or "")}</div>'
+                 + (f'<div style="margin:6px 0 0;{_font(14, 20, INK2)}">{_e(_clip(ev["annotation"], 320))}</div>'
+                    if ev.get("annotation") else "")
+                 + f'<div style="margin:8px 0 0;{_font(13, 18, INK3)}">{_e(meta)}'
+                   f'&nbsp;&nbsp;·&nbsp;&nbsp;<span style="color:{LINK};font-weight:500">Читать в AuditLens &rarr;</span></div>'
+                   '</a>')
+        lines += ["Итоги от коллег", who, ev.get("title") or "", ev.get("annotation") or "", meta, e_url, ""]
     # пульс — те же плитки, что на главной
     tiles = [("Проверить сегодня",
               f'{iss.get("risk")} {_plural(int(iss.get("risk") or 0), "риск", "риска", "рисков")}' if iss.get("risk")

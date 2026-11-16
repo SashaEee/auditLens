@@ -1694,37 +1694,51 @@ const OVSEG_CSS=`
   box-shadow:var(--shadow-1);transition:transform .18s cubic-bezier(.3,.7,.4,1);}
 .ovseg.m1 .ovseg-thumb{transform:translateX(108px);}
 .ovseg.m2 .ovseg-thumb{transform:translateX(216px);}
+.ovseg.m3 .ovseg-thumb{transform:translateX(324px);}
+.ovseg .ovs-s{display:none;}
 .ovseg button{position:relative;z-index:1;width:108px;height:26px;white-space:nowrap;display:inline-flex;align-items:center;justify-content:center;gap:6px;
   font-size:12px;font-weight:500;color:var(--ink-3);border-radius:7px;transition:color .15s;}
 .ovseg button.on{color:var(--ink);font-weight:600;}
 .ovseg .sp{color:var(--accent);font-size:11px;line-height:1;}
 .ovseg-wrap{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);}
-/* три режима шире двух: на узком экране переключатель встаёт за крошкой, а не по центру поверх неё */
-@media(max-width:1180px){.ovseg-wrap{position:static;transform:none;margin-left:16px}}
+/* четыре режима: на экране уже 1300 переключатель встаёт за крошкой, а не по центру поверх неё */
+@media(max-width:1300px){.ovseg-wrap{position:static;transform:none;margin-left:16px}}
 .fy-seg-mob{display:none;margin-bottom:18px;}
 /* 960px — тот же брейкпоинт, что у .desk-only: без «мёртвой зоны» 901-960 */
-@media(max-width:960px){.fy-seg-mob{display:flex;justify-content:center;}}
+@media(max-width:960px){.fy-seg-mob{display:flex;justify-content:center;}
+  /* на телефоне четыре режима делят ширину поровну, подписи — короткие */
+  .ovseg{width:100%;max-width:440px}
+  .ovseg button{width:25%;padding:0 2px}
+  .ovseg-thumb{width:calc((100% - 6px)/4)}
+  .ovseg.m1 .ovseg-thumb{transform:translateX(100%)}
+  .ovseg.m2 .ovseg-thumb{transform:translateX(200%)}
+  .ovseg.m3 .ovseg-thumb{transform:translateX(300%)}
+  .ovseg .ovs-l{display:none}.ovseg .ovs-s{display:inline}}
 `;
 // Режимы раздела «Новостные обзоры». «Рынок · позиция» с 01.10 — не отдельный
 // пункт меню, а третий режим здесь: из выпуска в «Рынок» и обратно переходили
-// чаще всего (145 и 101 раз за месяц).
-const OV_MODES=["overview","foryou","market"];
+// чаще всего (145 и 101 раз за месяц). «Мероприятия» (16.11) — четвёртый режим:
+// анонсы отраслевых мероприятий и итоги от коллег.
+const OV_MODES=["overview","foryou","market","events"];
 function OvSeg({page}){
   const cur=page==="sber"?"market":page;
   const i=Math.max(0,OV_MODES.indexOf(cur));
   // запоминаем только «Выпуск дня»/«Для вас»: вход в приложение — всегда выпуск
-  const go=(p)=>{ if(p===cur)return; if(p!=="market"){try{localStorage.setItem("al-ov-mode",p);}catch{}} location.hash=p; };
+  const go=(p)=>{ if(p===cur)return; if(p==="overview"||p==="foryou"){try{localStorage.setItem("al-ov-mode",p);}catch{}} location.hash=p; };
   // стрелки ←/→ переключают режим, как у вкладок
   const key=e=>{if(e.key==="ArrowLeft"||e.key==="ArrowRight"){e.preventDefault();
     go(OV_MODES[(i+(e.key==="ArrowRight"?1:OV_MODES.length-1))%OV_MODES.length]);}};
-  const T=(p,label)=><button role="tab" aria-selected={cur===p} tabIndex={cur===p?0:-1}
-    className={cur===p?"on":""} onClick={()=>go(p)} onKeyDown={key}>{label}</button>;
+  // short — подпись на телефоне: четыре режима в полную длину там не помещаются
+  const T=(p,label,short)=><button role="tab" aria-selected={cur===p} tabIndex={cur===p?0:-1}
+    className={cur===p?"on":""} onClick={()=>go(p)} onKeyDown={key}>
+    {short?<><span className="ovs-l">{label}</span><span className="ovs-s">{short}</span></>:label}</button>;
   return <div className={"ovseg"+(i?" m"+i:"")} role="tablist" aria-label="Режим раздела «Новостные обзоры»">
     <style>{OVSEG_CSS}</style>
     <span className="ovseg-thumb" aria-hidden="true"/>
-    {T("overview","Выпуск дня")}
+    {T("overview","Выпуск дня","Выпуск")}
     {T("foryou",<><span className="sp" aria-hidden="true">✦</span>Для вас</>)}
-    {T("market","Рынок · позиция")}
+    {T("market","Рынок · позиция","Рынок")}
+    {T("events","Мероприятия")}
   </div>;
 }
 
@@ -2871,6 +2885,333 @@ function OvResearch({data}){
   </section>;
 }
 
+// ─── «МЕРОПРИЯТИЯ»: анонсы отраслевых мероприятий и итоги от коллег ───────────
+// Режим раздела «Новостные обзоры» (#events) и плашка «Анонс мероприятий» над
+// выпуском дня. Анонсы сервер собирает с сайтов организаторов и календарей
+// (web/events.py); итоги — журнал или отчёт коллеги в PDF: читается прямо здесь,
+// по страницам, ссылки нажимаются. Имена авторов приходят из профилей. Глаголы —
+// в настоящем времени («делится итогами»): род по имени не угадываем.
+const EV_MON=["января","февраля","марта","апреля","мая","июня","июля","августа","сентября","октября","ноября","декабря"];
+const EV_MON_N=["Январь","Февраль","Март","Апрель","Май","Июнь","Июль","Август","Сентябрь","Октябрь","Ноябрь","Декабрь"];
+const evDt=s=>{const[y,m,d]=String(s||"").slice(0,10).split("-").map(Number);return{y,m,d};};
+// «17–18» и «ноября»; через границу месяца — «30.06–2.07»
+const evSpan=(e)=>{const a=evDt(e.starts_on),b=evDt(e.ends_on);
+  if(e.starts_on===e.ends_on)return{d:String(a.d),m:EV_MON[a.m-1]||"",y:a.y};
+  if(a.m===b.m&&a.y===b.y)return{d:`${a.d}–${b.d}`,m:EV_MON[a.m-1]||"",y:a.y};
+  return{d:`${a.d}.${String(a.m).padStart(2,"0")}–${b.d}.${String(b.m).padStart(2,"0")}`,m:"",y:b.y};};
+const evDate=(e)=>{const s=evSpan(e);return s.m?`${s.d} ${s.m}`:s.d;};
+const evDays=(iso,today)=>Math.round((new Date(iso+"T12:00:00Z")-new Date(today+"T12:00:00Z"))/864e5);
+// «сегодня», «завтра», «идёт сейчас» — только пока это правда: считаем от даты сервера (МСК)
+const evSoon=(e,today)=>{ if(!today||!e.starts_on)return null;
+  const a=evDays(e.starts_on,today), b=evDays(e.ends_on,today);
+  return a<=0&&b>=0?(a===0?"сегодня":"идёт сейчас"):a===1?"завтра":null; };
+const evWho=(authors)=>{const n=(authors||[]).map(a=>a.name).filter(Boolean);
+  return !n.length?"":n.length===1?n[0]:n.length===2?`${n[0]} и ${n[1]}`:`${n[0]} и ещё ${n.length===3?"двое":n.length-1}`;};
+const evVerb=(authors)=>(authors||[]).length>1?"делятся итогами":"делится итогами";
+const evPages=n=>`${n} ${plural(n,"страница","страницы","страниц")}`;
+const evKind=d=>d&&d.kind==="report"?"Отчёт":"Журнал";
+const evDocUrl=(id,p)=>`#events?doc=${id}${p&&p>1?`&p=${p}`:""}`;
+const evTrk=(action,payload)=>trkEvent({kind:"ui",page:"events",payload:{action,...(payload||{})}});
+const EvIc={
+  cal:p=><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" {...p}><rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/></svg>,
+  arr:p=><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" {...p}><path d="M5 12h14M13 6l6 6-6 6"/></svg>,
+  back:p=><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" {...p}><path d="M19 12H5M11 6l-6 6 6 6"/></svg>,
+  down:p=><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" {...p}><path d="M12 4v11M7 11l5 5 5-5M5 20h14"/></svg>,
+  link:p=><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" {...p}><path d="M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 00-5.7 0l-3 3a4 4 0 005.7 5.7l1-1"/></svg>,
+};
+// адрес сайта в читаемом виде: кириллические домены приходят в punycode (xn--…)
+const evPuny=(s)=>{ const out=[]; let n=128,i=0,bias=72;
+  const d=s.lastIndexOf("-"); for(let j=0;j<(d>0?d:0);j++)out.push(s.charCodeAt(j));
+  const adapt=(delta,num,first)=>{delta=first?Math.floor(delta/700):delta>>1; delta+=Math.floor(delta/num); let k=0;
+    for(;delta>455;k+=36)delta=Math.floor(delta/35); return k+Math.floor(36*delta/(delta+38));};
+  for(let p=d>0?d+1:0;p<s.length;){ const oldi=i; let w=1;
+    for(let k=36;;k+=36){ const c=s.charCodeAt(p++); const dg=c-48<10?c-22:c-65<26?c-65:c-97<26?c-97:36;
+      if(dg>=36||p>s.length+1)return null; i+=dg*w; const t=k<=bias?1:k>=bias+26?26:k-bias; if(dg<t)break; w*=36-t; }
+    bias=adapt(i-oldi,out.length+1,oldi===0); n+=Math.floor(i/(out.length+1)); i%=out.length+1; out.splice(i++,0,n); }
+  return String.fromCodePoint(...out); };
+const evHost=(u)=>{ try{ return new URL(u).hostname.replace(/^www\./,"").split(".")
+  .map(x=>x.startsWith("xn--")?(evPuny(x.slice(4))||x):x).join("."); }catch{ return ""; } };
+
+function EvAvatars({people,lg}){
+  const p=(people||[]).filter(a=>a&&a.name).slice(0,3);
+  if(!p.length)return null;
+  return <span className="ev-ppl" aria-hidden="true">{p.map((a,i)=>
+    <span key={i} className={"ev-av"+(lg?" lg":"")}>{initials(a.name)}</span>)}</span>;
+}
+
+// Плашка над выпуском дня: ближайшие мероприятия и свежие итоги от коллег.
+// Нечего показать — плашки нет вовсе: пустой блок над передовицей хуже отсутствия.
+function EvStrip({data}){
+  const up=(data&&data.upcoming)||[], doc=((data&&data.docs)||[]).find(d=>d.fresh);
+  if(!up.length&&!doc)return null;
+  const click=(what,id)=>trkEvent({kind:"ui",page:"overview",payload:{action:"event_strip",what,id:id||null}});
+  return <nav className="ev-strip" aria-label="Анонс мероприятий">
+    <a className="ev-strip-h" href="#events" onClick={()=>click("head")}><EvIc.cal/><span>Анонс мероприятий</span></a>
+    {up.length>0&&<div className="ev-strip-list">
+      {up.slice(0,3).map(e=>{const soon=evSoon(e,data.today);
+        return <a key={e.id} className="ev-strip-it" href="#events" onClick={()=>click("event",e.id)}
+                  data-tip={e.title.length>36?e.title:undefined}>
+          <b>{evDate(e)}{e.online?" · онлайн":e.place?` · ${e.place.split(",")[0]}`:""}{soon&&<span className="ev-soon">{soon}</span>}</b>
+          <span>{e.title}</span></a>;})}
+    </div>}
+    {doc&&<a className="ev-strip-j" href={evDocUrl(doc.id)} onClick={()=>click("doc",doc.id)}
+             data-tip={`${evWho(doc.authors)} ${evVerb(doc.authors)}: ${doc.title}`}>
+      <b>Итоги от коллег<span className="ev-new">новое</span></b><span>{doc.title}</span></a>}
+    <a className="ev-strip-all" href="#events" onClick={()=>click("all")}><span>Все мероприятия</span><EvIc.arr/></a>
+  </nav>;
+}
+
+// Запись «Итоги от коллег» — первой группой в колонке новостей, пока итоги свежие
+function EvNews({docs}){
+  const ds=(docs||[]).filter(d=>d.fresh);
+  if(!ds.length)return null;
+  return <div>
+    <div className="bf-news-g">Итоги от коллег</div>
+    {ds.map(d=><a key={d.id} className="ev-nw" href={evDocUrl(d.id)}
+        onClick={()=>trkEvent({kind:"news_click",page:"overview",payload:{url:evDocUrl(d.id),source:"events",group:"colleagues",title:d.title}})}>
+      <div className="ev-nw-t">{d.title}</div>
+      {d.annotation&&<div className="ev-nw-s">{d.annotation}</div>}
+      <div className="ev-nw-m"><EvAvatars people={d.authors}/>
+        <span>{evWho(d.authors)?`${evWho(d.authors)} ${evVerb(d.authors)} · `:""}{evKind(d).toLowerCase()}, {evPages(d.pages)}</span></div>
+    </a>)}
+  </div>;
+}
+
+function EvRow({e,today,past}){
+  const s=evSpan(e), soon=past?null:evSoon(e,today);
+  const meta=[e.organizer,e.place||(e.online?"онлайн":"")].filter(Boolean);
+  const n=(e.sources||[]).length;
+  const from=e.by_colleague?"добавлено коллегой":n>1?`${n} ${plural(n,"источник","источника","источников")}`
+    :(e.sources[0]&&e.sources[0]!==e.organizer?e.sources[0]:"сайт организатора");
+  return <a className="ev-row" href={e.url||undefined} target="_blank" rel="noopener noreferrer"
+      onClick={()=>trkEvent({kind:"news_click",page:"events",payload:{url:e.url,source:"events",group:past?"past":"upcoming",title:e.title}})}>
+    {past?<span className="ev-pd">{evDate(e)}</span>
+      :<div className="ev-date"><div className="ev-d">{s.d}</div><div className="ev-m">{s.m}</div></div>}
+    <div className="ev-main">
+      <div className="ev-t">{e.title}{soon&&<span className="ev-tag soon">{soon}</span>}</div>
+      <div className="ev-meta">{meta.map((x,i)=><React.Fragment key={i}><span>{x}</span><i>·</i></React.Fragment>)}
+        <span data-tip={n>1?e.sources.join(", "):undefined}>{from}</span></div>
+      {!past&&e.note&&<div className="ev-note">{e.note}</div>}
+    </div>
+    <div className="ev-side"><Ic.ext/></div>
+  </a>;
+}
+
+// Карточка итогов: обложка, кто делится, о чём, действия
+function EvJournal({d}){
+  const e=d.event||{}, open=evDocUrl(d.id), names=(d.authors||[]).map(a=>a.name).filter(Boolean);
+  const caseItem={kind:"news",url:location.origin+location.pathname+open,title:d.title,
+    meta:{source:"events",domain:"AuditLens · итоги от коллег",ts:d.published_at,summary:d.annotation||"",group:"events"}};
+  return <article className="surface ev-j">
+    <a className="ev-cover" href={open} aria-label={`Читать: ${d.title}`}>
+      <img src={`/api/events/doc/${d.id}/page/1?v=${d.v}`} alt="" loading="lazy"/><span className="pg">{d.pages} стр.</span></a>
+    <div>
+      <div className="ev-j-eb"><span className="ev-tag reg">{evKind(d)}</span>
+        {e.title&&<span>{e.title}</span>}{e.starts_on&&<><i>·</i><span>{evDate(e)} {evSpan(e).y}</span></>}
+        {e.place&&<><i>·</i><span>{e.place}</span></>}</div>
+      <h3 className="ev-j-t"><a href={open}>{d.title}</a></h3>
+      {names.length>0&&<div className="ev-by"><EvAvatars people={d.authors} lg/>
+        <span><b>{names.slice(0,4).join(", ")}{names.length>4?` и ещё ${names.length-4}`:""}</b>{" "}
+          <span className="ev-by-m">{evVerb(d.authors)}{d.published_at?` · опубликовано ${fmtDateMsk(d.published_at)}`:""}</span></span></div>}
+      {d.annotation&&<p className="ev-j-txt">{d.annotation}</p>}
+      {(d.highlights||[]).length>0&&<ul className="ev-main-list">{d.highlights.map((h,i)=><li key={i}>{h}</li>)}</ul>}
+      <div className="ev-acts">
+        <a className="btn btn-primary" href={open}>Читать {evKind(d).toLowerCase()}</a>
+        <a className="btn btn-ghost" href={`/api/events/doc/${d.id}/file`} download={d.filename}
+           onClick={()=>evTrk("event_doc_download",{doc:d.id,from:"card"})}><EvIc.down/>Скачать PDF</a>
+        <CaseAddBtn variant="ghost" item={caseItem} src="event_doc"/>
+      </div>
+    </div>
+  </article>;
+}
+
+// Чтение журнала: страницы картинками во всю рабочую область, слева содержание,
+// справа все ссылки документа. На телефоне — страницы во всю ширину и полоса действий внизу.
+function EvReader({docId,startPage,onClose}){
+  const[d,setD]=useState(null);
+  const[err,setErr]=useState(null);
+  const[pg,setPg]=useState(1);
+  const[zoom,setZoom]=useState(1);
+  const[links,setLinks]=useState(false);       // список ссылок на узком экране
+  const[copied,setCopied]=useState(false);
+  const pagesRef=useRef(null), thRef=useRef(null), seen=useRef({max:1,t0:Date.now(),pages:0});
+  const onCloseRef=useRef(onClose); onCloseRef.current=onClose;
+  useEffect(()=>{ let on=true; setD(null); setErr(null); seen.current={max:1,t0:Date.now(),pages:0};
+    apiFetch(`/api/events/doc/${docId}`).then(x=>{ if(!on)return; setD(x); seen.current.pages=x.pages;
+      evTrk("event_doc_open",{doc:docId}); })
+      .catch(e=>{ if(on)setErr(String(e&&e.message||e)); });
+    return()=>{ on=false; const s=seen.current;
+      if(s.pages)evTrk("event_doc_read",{doc:docId,max_page:s.max,pages:s.pages,sec:Math.round((Date.now()-s.t0)/1000)}); };
+  },[docId]);
+  useEffect(()=>{ rvScrollLock(+1);
+    const h=e=>{ if(e.key==="Escape"){ e.stopPropagation(); onCloseRef.current&&onCloseRef.current(); } };
+    document.addEventListener("keydown",h);
+    return()=>{ rvScrollLock(-1); document.removeEventListener("keydown",h); }; },[]);
+  const jump=(n)=>{ const box=pagesRef.current, el=box&&box.querySelector(`[data-n="${n}"]`);
+    if(el)box.scrollTop=el.offsetTop-10; };
+  useEffect(()=>{ if(!d)return; const n=Math.min(Math.max(1,+startPage||1),d.pages);
+    if(n>1){ const id=requestAnimationFrame(()=>jump(n)); return()=>cancelAnimationFrame(id); } },[d,startPage]);
+  const onScroll=()=>{ const box=pagesRef.current; if(!box)return;
+    const mid=box.scrollTop+box.clientHeight*0.4; let n=1;
+    box.querySelectorAll(".ev-pgw").forEach(p=>{ if(p.offsetTop<=mid)n=+p.dataset.n; });
+    if(n!==pg){ setPg(n); seen.current.max=Math.max(seen.current.max,n);
+      const th=thRef.current, b=th&&th.querySelector(`[data-n="${n}"]`);
+      if(b&&th.clientHeight&&(b.offsetTop<th.scrollTop||b.offsetTop+b.offsetHeight>th.scrollTop+th.clientHeight))th.scrollTop=b.offsetTop-20; } };
+  const copy=()=>{ const u=location.origin+location.pathname+evDocUrl(docId,pg);
+    try{ navigator.clipboard.writeText(u).then(()=>{ setCopied(true); setTimeout(()=>setCopied(false),1800); }).catch(()=>{}); }catch{}
+    evTrk("event_doc_link",{doc:docId,page:pg}); };
+  const ev=(d&&d.event)||{};
+  const orgHost=ev.url?evHost(ev.url):"";
+  // ссылки документа одним списком: сначала сайт организатора, потом остальное; повторы убираем
+  const uniq=[]; const got=new Set();
+  ((d&&d.links)||[]).forEach(l=>{ if(got.has(l.u))return; got.add(l.u); uniq.push(l); });
+  const isOrg=l=>{ const h=evHost(l.u); return !!orgHost&&(h===orgHost||h.endsWith("."+orgHost)); };
+  const org=uniq.filter(isOrg), rest=uniq.filter(l=>!isOrg(l));
+  const linkRow=(l,i)=>{ let path=""; try{ path=decodeURIComponent(new URL(l.u).pathname).replace(/\/$/,""); }catch{}
+    return <a key={i} className="ev-rl" href={l.u} target="_blank" rel="noopener noreferrer"
+        onClick={()=>trkEvent({kind:"news_click",page:"events",payload:{url:l.u,source:"event_doc",group:"links",title:d.title}})}>
+      <b>{evHost(l.u)}</b><span>стр. {l.p}{path&&path.length>1?` · ${path.length>36?path.slice(0,34)+"…":path}`:""}</span></a>; };
+  const caseItem=d&&{kind:"news",url:location.origin+location.pathname+evDocUrl(docId),title:d.title,
+    meta:{source:"events",domain:"AuditLens · итоги от коллег",ts:d.published_at,summary:d.annotation||"",group:"events"}};
+  const size=n=>((d&&d.sizes)||[]).find(s=>s.n===n)||{w:595,h:842};
+  const pages=d?Array.from({length:d.pages},(_,i)=>i+1):[];
+  return ReactDOM.createPortal(
+    <div className="ev-rd" role="dialog" aria-modal="true" aria-label={d?d.title:"Документ"} style={{"--ev-zoom":zoom}}>
+      <div className="ev-rd-top">
+        <button type="button" className="icon-btn" onClick={onClose} aria-label="Закрыть" data-tip="Закрыть · Esc"><EvIc.back/></button>
+        <div className="ev-rd-ttl"><b>{d?d.title:err?"Документ не открылся":"Открываю…"}</b>
+          {d&&<span>{[(d.authors||[]).map(a=>a.name).filter(Boolean).join(", "),
+            ev.title?`${ev.title}${ev.starts_on?`, ${evDate(ev)} ${evSpan(ev).y}`:""}`:""].filter(Boolean).join(" · ")}</span>}</div>
+        {d&&<span className="ev-rd-pg" role="status"><span className="desk">Страница </span>{pg} из {d.pages}</span>}
+        {d&&<>
+          <span className="ev-rd-zoom desk"><button type="button" aria-label="Мельче" disabled={zoom<=0.71} onClick={()=>setZoom(z=>Math.max(0.7,+(z-0.1).toFixed(2)))}>−</button>
+            <span>{Math.round(zoom*100)}%</span>
+            <button type="button" aria-label="Крупнее" disabled={zoom>=1.59} onClick={()=>setZoom(z=>Math.min(1.6,+(z+0.1).toFixed(2)))}>+</button></span>
+          <button type="button" className="btn btn-ghost btn-sm desk" onClick={copy} data-tip="Ссылка на эту страницу журнала"><EvIc.link/>{copied?"Скопировано":"Ссылка"}</button>
+          <span className="desk"><CaseAddBtn variant="ghost" item={caseItem} src="event_doc"/></span>
+          <button type="button" className={"btn btn-ghost btn-sm ev-rd-lk"+(links?" on":"")} aria-expanded={links} onClick={()=>setLinks(v=>!v)}>Ссылки · {uniq.length}</button>
+          <a className="btn btn-primary btn-sm desk" href={`/api/events/doc/${docId}/file`} download={d.filename}
+             onClick={()=>evTrk("event_doc_download",{doc:docId,from:"reader",page:pg})}><EvIc.down/>Скачать PDF</a>
+        </>}
+      </div>
+      {err?<div className="ev-rd-err"><ErrState msg={/404/.test(err)?"Документ снят с публикации или ссылка устарела":err}/>
+          <button type="button" className="btn btn-ghost" onClick={onClose}>К мероприятиям</button></div>
+       :!d?<div className="ev-rd-err"><div className="skel" style={{width:"min(820px,92%)",aspectRatio:"595/842",borderRadius:4}}/></div>
+       :<div className="ev-rd-body">
+        <div className="ev-rd-th" ref={thRef}>
+          {pages.map(n=><button key={n} type="button" className={"ev-th"+(n===pg?" on":"")} data-n={n} onClick={()=>jump(n)}
+              aria-label={`Страница ${n}`} aria-current={n===pg?"page":undefined}>
+            <img src={`/api/events/doc/${docId}/page/${n}?t=1&v=${d.v}`} alt="" loading="lazy" style={{aspectRatio:`${size(n).w}/${size(n).h}`}}/>
+            <span>{n}{(d.sections||[])[n-1]?` · ${d.sections[n-1]}`:""}</span></button>)}
+        </div>
+        <div className="ev-rd-pages" ref={pagesRef} onScroll={onScroll}>
+          {pages.map(n=><div key={n} className="ev-pgw" data-n={n} style={{aspectRatio:`${size(n).w}/${size(n).h}`}}>
+            <img src={`/api/events/doc/${docId}/page/${n}?v=${d.v}`} alt={`Страница ${n}`} loading={n>2?"lazy":undefined}/>
+            {(d.links||[]).filter(l=>l.p===n).map((l,i)=><a key={i} href={l.u} target="_blank" rel="noopener noreferrer"
+                aria-label={evHost(l.u)} data-tip={evHost(l.u)} style={{left:l.l+"%",top:l.t+"%",width:l.w+"%",height:l.h+"%"}}
+                onClick={()=>trkEvent({kind:"news_click",page:"events",payload:{url:l.u,source:"event_doc",group:"page",title:d.title}})}/>)}
+          </div>)}
+        </div>
+        <aside className={"ev-rd-side"+(links?" open":"")}>
+          <h3 className="eyebrow">Ссылки из документа · {uniq.length}</h3>
+          <div className="ev-hint">Все ссылки со страниц одним списком. На самих страницах они тоже нажимаются.</div>
+          {!uniq.length&&<div className="ev-hint">В этом документе ссылок нет.</div>}
+          {org.length>0&&<><div className="ev-rd-g">Организатор · {org.length}</div>{org.map(linkRow)}</>}
+          {rest.length>0&&<><div className="ev-rd-g">{org.length?"Публикации и материалы":"Ссылки"} · {rest.length}</div>{rest.map(linkRow)}</>}
+        </aside>
+      </div>}
+      {d&&<div className="ev-rd-bot">
+        <a className="btn btn-ghost" href={`/api/events/doc/${docId}/file`} download={d.filename}
+           onClick={()=>evTrk("event_doc_download",{doc:docId,from:"reader",page:pg})}><EvIc.down/>Скачать</a>
+        <CaseAddBtn variant="ghost" item={caseItem} src="event_doc"/>
+        <button type="button" className="btn btn-ghost" onClick={copy}><EvIc.link/>{copied?"Скопировано":"Ссылка"}</button>
+      </div>}
+    </div>, document.body);
+}
+
+function EventsPage({params}){
+  const[data,setData]=useState(null);
+  const[err,setErr]=useState(null);
+  const[all,setAll]=useState(false);
+  // раздел остаётся смонтированным, когда скрыт (params приходит пустым) — помним последний адрес
+  const last=useRef({}); if(params)last.current=params; const prm=last.current||{};
+  const docId=/^\d+$/.test(prm.doc||"")?+prm.doc:null;
+  const tab=(prm.tab==="results"||(docId&&prm.tab!=="announce"))?"results":"announce";
+  const load=useCallback(()=>apiFetch("/api/events").then(d=>{setData(d);setErr(null);})
+    .catch(e=>setErr(String(e&&e.message||e))),[]);
+  useEffect(()=>{load();},[load]);
+  const closeDoc=()=>{ location.hash="#events?tab=results"; };
+  if(err&&!data)return <ErrState msg={err}/>;
+  if(!data)return <LoadingPage/>;
+  const up=data.upcoming||[], docs=data.docs||[], past=data.past||[];
+  const topical=up.filter(e=>e.topical), shown=all?up:topical;
+  const groups=[]; shown.forEach(e=>{ const a=evDt(e.starts_on), cur=evDt(data.today);
+    // идущее сейчас многодневное мероприятие стоит в текущем месяце, а не в месяце начала
+    const k=evDays(e.starts_on,data.today)<0?`${cur.y}-${cur.m}`:`${a.y}-${a.m}`;
+    const lab=evDays(e.starts_on,data.today)<0?`${EV_MON_N[cur.m-1]} ${cur.y}`:`${EV_MON_N[a.m-1]} ${a.y}`;
+    let g=groups.find(x=>x.k===k); if(!g){ g={k,lab,items:[]}; groups.push(g); } g.items.push(e); });
+  const sitesOk=(data.sites||[]).filter(s=>s.ok_at&&!s.error);
+  const sitesBad=(data.sites||[]).filter(s=>s.error);
+  const at=data.collected_at?fmtDateMsk(data.collected_at):"";
+  return <div className="fade-in evp">
+    <div className="fy-seg-mob"><OvSeg page="events"/></div>
+    <PageHead eyebrow="Новостные обзоры" title="Мероприятия"
+      meta="Отраслевые конференции, форумы и вебинары: что впереди и что рассказали коллеги, которые там были."/>
+    <div className="ev-bar">
+      <div className="ptabs" role="tablist" aria-label="Мероприятия">
+        <a role="tab" aria-selected={tab==="announce"} className={"ptab"+(tab==="announce"?" on":"")} href="#events">Анонсы <span className="ptab-n">{topical.length}</span></a>
+        <a role="tab" aria-selected={tab==="results"} className={"ptab"+(tab==="results"?" on":"")} href="#events?tab=results">Итоги <span className="ptab-n">{docs.length}</span></a>
+      </div>
+      {tab==="announce"&&up.length>topical.length&&<div className="seg" role="group" aria-label="Какие мероприятия показать">
+        <button type="button" className={"seg-btn"+(!all?" on":"")} aria-pressed={!all} onClick={()=>setAll(false)}>По теме аудита · {topical.length}</button>
+        <button type="button" className={"seg-btn"+(all?" on":"")} aria-pressed={all} onClick={()=>setAll(true)}>Все · {up.length}</button>
+      </div>}
+    </div>
+    {tab==="announce"?<div className="ev-layout">
+      <div>
+        {groups.length?groups.map(g=><React.Fragment key={g.k}>
+          <div className="ev-month"><h2 className="eyebrow">{g.lab}</h2><span className="n">{g.items.length}</span></div>
+          <div className="surface ev-list">{g.items.map(e=><EvRow key={e.id} e={e} today={data.today}/>)}</div>
+        </React.Fragment>)
+        :<EmptyState title="Анонсов пока нет" text={data.collected_at?"На сайтах организаторов ближайших мероприятий по теме не нашлось.":"Первый сбор с сайтов организаторов ещё не прошёл."}/>}
+        {groups.length>0&&!all&&up.length>topical.length&&<p className="ev-hint ev-foot-n">Показаны мероприятия по теме розничного аудита. Ещё {up.length-topical.length} — под переключателем «Все».</p>}
+      </div>
+      <aside className="ev-aside">
+        {docs[0]&&<section className="surface ev-card">
+          <h3 className="eyebrow">Свежие итоги от коллег</h3>
+          <a className="ev-mini" href={evDocUrl(docs[0].id)}>
+            <span className="ev-cover"><img src={`/api/events/doc/${docs[0].id}/page/1?t=1&v=${docs[0].v}`} alt="" loading="lazy"/><span className="pg">{docs[0].pages} стр.</span></span>
+            <span><span className="ev-mini-t">{docs[0].title}</span>
+              <span className="ev-meta">{docs[0].event&&docs[0].event.starts_on?<><span>{evDate(docs[0].event)}</span><i>·</i></>:null}<span>{evWho(docs[0].authors)}</span></span></span>
+          </a>
+        </section>}
+        <section className="surface ev-card">
+          <h3 className="eyebrow">Откуда анонсы</h3>
+          <p>Раз в сутки читаем сайты организаторов и календари отрасли, повторы склеиваем. Прошедшее из анонсов уходит само.</p>
+          <ul className="ev-srcs">
+            {sitesOk.map(s=><li key={s.key}><a href={s.url} target="_blank" rel="noopener noreferrer">{s.label}</a><span>{fmtDateMsk(s.ok_at)}</span></li>)}
+            {sitesBad.map(s=><li key={s.key} className="off"><a href={s.url} target="_blank" rel="noopener noreferrer">{s.label}</a>
+              <span data-tip="Сайт сегодня не открылся — показано то, что собрано раньше">не открылся{s.ok_at?` · данные от ${fmtDateMsk(s.ok_at)}`:""}</span></li>)}
+          </ul>
+          <p className="ev-card-n">Нет нужного мероприятия или хотите поделиться итогами? Напишите в «Обратную связь» внизу меню — добавим.</p>
+        </section>
+      </aside>
+    </div>
+    :<>
+      <section className="ev-sec">
+        <div className="ev-sec-h"><h2 className="eyebrow">Итоги от коллег</h2><span className="who">журналы и отчёты тех, кто был на мероприятии</span></div>
+        {docs.length?docs.map(d=><EvJournal key={d.id} d={d}/>)
+          :<EmptyState title="Итогов пока нет" text="Здесь появятся журналы и отчёты коллег о мероприятиях, на которых они были."/>}
+      </section>
+      {past.length>0&&<section className="ev-sec ev-past">
+        <div className="ev-sec-h"><h2 className="eyebrow">Прошли недавно</h2><span className="who">итогов от коллег пока нет — если вы там были, расскажите через «Обратную связь»</span></div>
+        <div className="surface ev-list">{past.slice(0,12).map(e=><EvRow key={e.id} e={e} today={data.today} past/>)}</div>
+      </section>}
+    </>}
+    {docId&&<OverlayBoundary name="event-doc" onClose={closeDoc}><EvReader docId={docId} startPage={+prm.p||1} onClose={closeDoc}/></OverlayBoundary>}
+  </div>;
+}
+
 function OverviewPage(){
   const[dg,setDg]=useState(null);
   const[summary,setSummary]=useState(null);
@@ -2910,6 +3251,9 @@ function OverviewPage(){
   useEffect(()=>{apiFetch("/api/overview/live").then(setLive).catch(()=>{});},[]);
   const [research,setResearch]=useState(null);
   useEffect(()=>{apiFetch("/api/overview/research").then(setResearch).catch(()=>{});},[]);
+  // анонс мероприятий и свежие итоги от коллег: плашка над выпуском и первая группа в ленте
+  const [evFront,setEvFront]=useState(null);
+  useEffect(()=>{apiFetch("/api/overview/events").then(setEvFront).catch(()=>{});},[]);
   useEffect(()=>{
     Promise.allSettled([loadDigest(),apiFetch("/api/summary")]).then(([d,s])=>{
       if(s.status==="fulfilled")setSummary(s.value);
@@ -3054,6 +3398,7 @@ function OverviewPage(){
     <div className="fy-seg-mob"><OvSeg page="overview"/></div>
     {/* ⓪ ЛИЧНЫЙ СЛОЙ — опциональная полоса (prefs.personal_band_home), над передовицей */}
     <PersonalBand/>
+    <EvStrip data={evFront}/>
     {/* ① MASTHEAD — передовица */}
     <header style={{marginBottom:26}}>
       <div className="eyebrow-row">
@@ -3298,6 +3643,7 @@ function OverviewPage(){
           {newsAll>0&&<span className="bf-news-cov" data-tip={(nw.sources||[]).map(s=>`${s.name}: ${s.ok?"ок":s.skipped_reason||"—"}`).join("\n")}>
             {newsOk} из {newsAll} источников</span>}
         </div>
+        <EvNews docs={evFront&&evFront.docs}/>
         {newsGroups.length?(()=>{
           const NEWS_N=8, total=newsGroups.reduce((a,g)=>a+g.items.length,0);
           let left=newsOpen?Infinity:NEWS_N;
@@ -14862,7 +15208,7 @@ button.pu2-ov-who:hover{text-decoration:underline;text-decoration-color:var(--in
 const PU_OV_API={reviews:"Аудит отзывов",market:"Рынок · позиция",overview:"Новостные обзоры",digest:"Новостные обзоры",
   news:"Новостные обзоры",foryou:"Для вас",chat:"ИИ-помощник",ai:"ИИ-помощник",reports:"ИИ-помощник",
   loophole:"Аудит уязвимостей",knowledge:"База знаний",banks:"Банки",sources:"Источники",admin:"Пульс",
-  inbox:"Обратная связь",say:"Обратная связь",cases:"Аудит-дела",profile:"Профиль"};
+  inbox:"Обратная связь",say:"Обратная связь",cases:"Аудит-дела",profile:"Профиль",events:"Мероприятия"};
 const puOvDaysW=(n)=>`${puNum(n)} ${plural(+n||0,"день","дня","дней")}`;
 const puOvWeekend=(d)=>{ const x=puDate(d); return !!x&&[0,6].includes(new Date(puDayKey(x)+"T12:00:00Z").getUTCDay()); };
 // нерабочие дни ряда dau: от сервера (dau[i].off), без него — субботы и воскресенья
@@ -18111,16 +18457,16 @@ const NAV=[
   {id:"sources", label:"Источники",   icon:Ic.src,    group:"Данные"},
 ];
 // режимы внутри разделов: в меню подсвечивается раздел, в крошке — его номер и имя
-const SECTION_OF={foryou:"overview",market:"overview",sber:"overview"};
+const SECTION_OF={foryou:"overview",market:"overview",sber:"overview",events:"overview"};
 const DATA_IDS=new Set(["knowledge","banks","sources","pulse"]);
-const PAGES_FN={overview:OverviewPage,foryou:ForYouPage,market:MarketPage,sber:SberPage,reviews:ReviewsPage,ai:AIPage,knowledge:KnowledgePage,loophole:LoopholePage,banks:BanksPage,sources:SourcesPage,profile:ProfilePage,pulse:PulsePage,vsp:VspPage};
+const PAGES_FN={overview:OverviewPage,foryou:ForYouPage,market:MarketPage,sber:SberPage,reviews:ReviewsPage,ai:AIPage,knowledge:KnowledgePage,loophole:LoopholePage,banks:BanksPage,sources:SourcesPage,profile:ProfilePage,pulse:PulsePage,vsp:VspPage,events:EventsPage};
 // Номера синхронизированы с порядком в меню; итог берётся из NAV, а не хардкодом
 // Названия разделов для крошки в шапке. Номер берётся из порядка меню (navOrder),
 // а не пишется здесь: захардкоженные номера разошлись с меню после перестановки
 // вкладок («Уязвимости» в меню 05, в шапке было 06).
 const PAGE_LABELS={overview:"Новостные обзоры",foryou:"Для вас",market:"Рынок · позиция",sber:"Рынок · позиция",
   reviews:"Аудит отзывов",ai:"ИИ-помощник",knowledge:"База знаний",loophole:"Аудит уязвимостей",banks:"Банки",
-  sources:"Источники",profile:"Профиль",pulse:"Пульс",vsp:"Аудит сети ВСП"};
+  sources:"Источники",profile:"Профиль",pulse:"Пульс",vsp:"Аудит сети ВСП",events:"Мероприятия"};
 // до этой даты в меню показывается заметка о переименовании (пока её не закрыли)
 const RENAMED_UNTIL="2026-10-15";
 const renamedFresh=()=>new Date().toISOString().slice(0,10)<=RENAMED_UNTIL;
@@ -19121,7 +19467,7 @@ const IcBx={
   mail:p=><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" {...p}><rect x="3.5" y="5.5" width="17" height="13" rx="2"/><path d="M4 7l8 6 8-6"/></svg>,
   gear:p=><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" {...p}><circle cx="12" cy="12" r="2.6"/><path d="M19 12a7 7 0 00-.1-1.2l2-1.5-2-3.4-2.3.9a7 7 0 00-2-1.2L14.2 3h-4.4l-.4 2.6a7 7 0 00-2 1.2l-2.3-.9-2 3.4 2 1.5A7 7 0 005 12c0 .4 0 .8.1 1.2l-2 1.5 2 3.4 2.3-.9a7 7 0 002 1.2l.4 2.6h4.4l.4-2.6a7 7 0 002-1.2l2.3.9 2-3.4-2-1.5c.1-.4.1-.8.1-1.2z"/></svg>,
 };
-const bxIcon=(k)=>(k==="report_shared"||k==="ai_ready"||k==="ai_cut")?IcBx.report
+const bxIcon=(k)=>(k==="report_shared"||k==="ai_ready"||k==="ai_cut"||k==="event_doc")?IcBx.report
   :(k==="ticket"||k==="team_ticket"||k==="team_ai_minus"||k==="case_msg"||k==="case_mention"||k==="case_reply")?IcSay.row
   :(k==="case_added"||k==="case_role"||k==="case_removed"||k==="case_left"||k==="case_owner")?IcBx.people:IcBx.case;
 const bxSnip=(it)=>it&&it.ref&&it.ref.snippet?`«${it.ref.snippet}»`:"";

@@ -385,6 +385,10 @@ def brief_data(username: str, now: datetime) -> dict:
     out = {"headline": head, "signals": sig[:4], "n_signals": len(sig),
            "mine": sum(1 for x in sig if x["mine"]), "tariffs": tariffs}
     out.update(_brief_issue(day))
+    # итоги мероприятий от коллег: входят в письма одного дня — первого после публикации
+    # (здесь — только показать; день за документом закрепляет _brief, когда письмо уходит)
+    from . import events
+    out["events"] = events.brief_docs(day)
     return out
 
 
@@ -449,6 +453,8 @@ def _brief(r: dict, now: datetime) -> int:
     if not data["headline"] and not data["n_signals"] and not data["tariffs"]:
         _exec("UPDATE app_mail_log SET ok = true, error = 'нечего отправлять' WHERE id = :id", {"id": slot})
         return 0
+    from . import events
+    data["events"] = events.brief_docs(day, claim=True)      # письмо уходит: итоги от коллег — в письмах этого дня
     mail = T.render_brief(data, now, r.get("display_name") or "", private=not is_corporate(r["email"]))
     try:
         deliver(r["username"], "brief", r["email"], mail, consented=r["source"] == "user", bulk=True,

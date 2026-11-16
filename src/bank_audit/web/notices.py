@@ -40,6 +40,7 @@ GROUPS = {
     "inbox": "Ответы на обращения",
     "watch": "Всплески жалоб по вашим подпискам",
     "vsp": "Аудит сети ВСП: новые и растущие способы действия",
+    "events": "Итоги мероприятий от коллег",
     "team": "Обратная связь пользователей (команде)",
 }
 KIND_GROUP = {
@@ -54,6 +55,7 @@ KIND_GROUP = {
     "ticket": "inbox",
     "watch_signal": "watch",
     "vsp_wave": "vsp",
+    "event_doc": "events",
     "team_ticket": "team", "team_ai_minus": "team", "team_slice": "team",
 }
 # «Не следить за делом» глушит эти; упоминания, ответы и доступ — нет
@@ -65,7 +67,8 @@ _COUNTED = {"case_items", "case_msg", "team_ai_minus", "team_slice"}          # 
 _SAME_ACTOR = {"case_items"}                   # склеиваются только от одного автора
 # только в колокольчике, письмом не уходят: раздел в закрытой бете, содержание — не для почты
 # итог прогона помощника — тоже только здесь: это напоминание тому, кто вернулся в сервис
-NO_MAIL = {"vsp_wave", "ai_ready", "ai_cut"}
+# итоги мероприятия от коллег — тоже: они идут блоком в письмо «Выпуск дня» (web/events.brief_docs)
+NO_MAIL = {"vsp_wave", "ai_ready", "ai_cut", "event_doc"}
 KEEP_DAYS = 90
 LIST_LIMIT = 60
 
@@ -178,6 +181,8 @@ def title_of(kind: str, ref: dict, count: int = 1) -> str:
     if kind == "vsp_wave":
         head = "новый способ действия" if ref.get("status") == "new" else "растёт способ действия"
         return f"Аудит сети ВСП — {head}: «{_q(ref.get('name'))}»" + (f" ({_q(ref['accent'])})" if ref.get("accent") else "")
+    if kind == "event_doc":
+        return f"Итоги от коллег: «{_q(ref.get('title'))}»"
     return _q(ref.get("title")) or "Новое событие"
 
 

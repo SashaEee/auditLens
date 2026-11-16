@@ -1,4 +1,4 @@
-// Собрано из app.jsx (sha256 2b429cf2dfa742b4d55755605642a88fd90a8b97199c978631666492b127ccb6): scripts/build_frontend.js. Правьте .jsx, не этот файл.
+// Собрано из app.jsx (sha256 168de05256889ef0c6207e8bc961e45c558b0d74e80cc924d25ff70640f5524b): scripts/build_frontend.js. Правьте .jsx, не этот файл.
 function _extends() { return _extends = Object.assign ? Object.assign.bind() : function (n) { for (var e = 1; e < arguments.length; e++) { var t = arguments[e]; for (var r in t) ({}).hasOwnProperty.call(t, r) && (n[r] = t[r]); } return n; }, _extends.apply(null, arguments); }
 /* global React, ReactDOM */
 const {
@@ -3577,21 +3577,32 @@ const OVSEG_CSS = `
   box-shadow:var(--shadow-1);transition:transform .18s cubic-bezier(.3,.7,.4,1);}
 .ovseg.m1 .ovseg-thumb{transform:translateX(108px);}
 .ovseg.m2 .ovseg-thumb{transform:translateX(216px);}
+.ovseg.m3 .ovseg-thumb{transform:translateX(324px);}
+.ovseg .ovs-s{display:none;}
 .ovseg button{position:relative;z-index:1;width:108px;height:26px;white-space:nowrap;display:inline-flex;align-items:center;justify-content:center;gap:6px;
   font-size:12px;font-weight:500;color:var(--ink-3);border-radius:7px;transition:color .15s;}
 .ovseg button.on{color:var(--ink);font-weight:600;}
 .ovseg .sp{color:var(--accent);font-size:11px;line-height:1;}
 .ovseg-wrap{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);}
-/* три режима шире двух: на узком экране переключатель встаёт за крошкой, а не по центру поверх неё */
-@media(max-width:1180px){.ovseg-wrap{position:static;transform:none;margin-left:16px}}
+/* четыре режима: на экране уже 1300 переключатель встаёт за крошкой, а не по центру поверх неё */
+@media(max-width:1300px){.ovseg-wrap{position:static;transform:none;margin-left:16px}}
 .fy-seg-mob{display:none;margin-bottom:18px;}
 /* 960px — тот же брейкпоинт, что у .desk-only: без «мёртвой зоны» 901-960 */
-@media(max-width:960px){.fy-seg-mob{display:flex;justify-content:center;}}
+@media(max-width:960px){.fy-seg-mob{display:flex;justify-content:center;}
+  /* на телефоне четыре режима делят ширину поровну, подписи — короткие */
+  .ovseg{width:100%;max-width:440px}
+  .ovseg button{width:25%;padding:0 2px}
+  .ovseg-thumb{width:calc((100% - 6px)/4)}
+  .ovseg.m1 .ovseg-thumb{transform:translateX(100%)}
+  .ovseg.m2 .ovseg-thumb{transform:translateX(200%)}
+  .ovseg.m3 .ovseg-thumb{transform:translateX(300%)}
+  .ovseg .ovs-l{display:none}.ovseg .ovs-s{display:inline}}
 `;
 // Режимы раздела «Новостные обзоры». «Рынок · позиция» с 01.10 — не отдельный
 // пункт меню, а третий режим здесь: из выпуска в «Рынок» и обратно переходили
-// чаще всего (145 и 101 раз за месяц).
-const OV_MODES = ["overview", "foryou", "market"];
+// чаще всего (145 и 101 раз за месяц). «Мероприятия» (16.11) — четвёртый режим:
+// анонсы отраслевых мероприятий и итоги от коллег.
+const OV_MODES = ["overview", "foryou", "market", "events"];
 function OvSeg({
   page
 }) {
@@ -3600,7 +3611,7 @@ function OvSeg({
   // запоминаем только «Выпуск дня»/«Для вас»: вход в приложение — всегда выпуск
   const go = p => {
     if (p === cur) return;
-    if (p !== "market") {
+    if (p === "overview" || p === "foryou") {
       try {
         localStorage.setItem("al-ov-mode", p);
       } catch {}
@@ -3614,14 +3625,19 @@ function OvSeg({
       go(OV_MODES[(i + (e.key === "ArrowRight" ? 1 : OV_MODES.length - 1)) % OV_MODES.length]);
     }
   };
-  const T = (p, label) => /*#__PURE__*/React.createElement("button", {
+  // short — подпись на телефоне: четыре режима в полную длину там не помещаются
+  const T = (p, label, short) => /*#__PURE__*/React.createElement("button", {
     role: "tab",
     "aria-selected": cur === p,
     tabIndex: cur === p ? 0 : -1,
     className: cur === p ? "on" : "",
     onClick: () => go(p),
     onKeyDown: key
-  }, label);
+  }, short ? /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("span", {
+    className: "ovs-l"
+  }, label), /*#__PURE__*/React.createElement("span", {
+    className: "ovs-s"
+  }, short)) : label);
   return /*#__PURE__*/React.createElement("div", {
     className: "ovseg" + (i ? " m" + i : ""),
     role: "tablist",
@@ -3629,10 +3645,10 @@ function OvSeg({
   }, /*#__PURE__*/React.createElement("style", null, OVSEG_CSS), /*#__PURE__*/React.createElement("span", {
     className: "ovseg-thumb",
     "aria-hidden": "true"
-  }), T("overview", "Выпуск дня"), T("foryou", /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("span", {
+  }), T("overview", "Выпуск дня", "Выпуск"), T("foryou", /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("span", {
     className: "sp",
     "aria-hidden": "true"
-  }, "\u2726"), "\u0414\u043B\u044F \u0432\u0430\u0441")), T("market", "Рынок · позиция"));
+  }, "\u2726"), "\u0414\u043B\u044F \u0432\u0430\u0441")), T("market", "Рынок · позиция", "Рынок"), T("events", "Мероприятия"));
 }
 const FY_SRC = {
   cbr_press: "ЦБ РФ",
@@ -5919,6 +5935,942 @@ function OvResearch({
     src: "news_research"
   })))));
 }
+
+// ─── «МЕРОПРИЯТИЯ»: анонсы отраслевых мероприятий и итоги от коллег ───────────
+// Режим раздела «Новостные обзоры» (#events) и плашка «Анонс мероприятий» над
+// выпуском дня. Анонсы сервер собирает с сайтов организаторов и календарей
+// (web/events.py); итоги — журнал или отчёт коллеги в PDF: читается прямо здесь,
+// по страницам, ссылки нажимаются. Имена авторов приходят из профилей. Глаголы —
+// в настоящем времени («делится итогами»): род по имени не угадываем.
+const EV_MON = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"];
+const EV_MON_N = ["Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"];
+const evDt = s => {
+  const [y, m, d] = String(s || "").slice(0, 10).split("-").map(Number);
+  return {
+    y,
+    m,
+    d
+  };
+};
+// «17–18» и «ноября»; через границу месяца — «30.06–2.07»
+const evSpan = e => {
+  const a = evDt(e.starts_on),
+    b = evDt(e.ends_on);
+  if (e.starts_on === e.ends_on) return {
+    d: String(a.d),
+    m: EV_MON[a.m - 1] || "",
+    y: a.y
+  };
+  if (a.m === b.m && a.y === b.y) return {
+    d: `${a.d}–${b.d}`,
+    m: EV_MON[a.m - 1] || "",
+    y: a.y
+  };
+  return {
+    d: `${a.d}.${String(a.m).padStart(2, "0")}–${b.d}.${String(b.m).padStart(2, "0")}`,
+    m: "",
+    y: b.y
+  };
+};
+const evDate = e => {
+  const s = evSpan(e);
+  return s.m ? `${s.d} ${s.m}` : s.d;
+};
+const evDays = (iso, today) => Math.round((new Date(iso + "T12:00:00Z") - new Date(today + "T12:00:00Z")) / 864e5);
+// «сегодня», «завтра», «идёт сейчас» — только пока это правда: считаем от даты сервера (МСК)
+const evSoon = (e, today) => {
+  if (!today || !e.starts_on) return null;
+  const a = evDays(e.starts_on, today),
+    b = evDays(e.ends_on, today);
+  return a <= 0 && b >= 0 ? a === 0 ? "сегодня" : "идёт сейчас" : a === 1 ? "завтра" : null;
+};
+const evWho = authors => {
+  const n = (authors || []).map(a => a.name).filter(Boolean);
+  return !n.length ? "" : n.length === 1 ? n[0] : n.length === 2 ? `${n[0]} и ${n[1]}` : `${n[0]} и ещё ${n.length === 3 ? "двое" : n.length - 1}`;
+};
+const evVerb = authors => (authors || []).length > 1 ? "делятся итогами" : "делится итогами";
+const evPages = n => `${n} ${plural(n, "страница", "страницы", "страниц")}`;
+const evKind = d => d && d.kind === "report" ? "Отчёт" : "Журнал";
+const evDocUrl = (id, p) => `#events?doc=${id}${p && p > 1 ? `&p=${p}` : ""}`;
+const evTrk = (action, payload) => trkEvent({
+  kind: "ui",
+  page: "events",
+  payload: {
+    action,
+    ...(payload || {})
+  }
+});
+const EvIc = {
+  cal: p => /*#__PURE__*/React.createElement("svg", _extends({
+    width: "16",
+    height: "16",
+    viewBox: "0 0 24 24",
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: "1.7",
+    strokeLinecap: "round",
+    strokeLinejoin: "round",
+    "aria-hidden": "true"
+  }, p), /*#__PURE__*/React.createElement("rect", {
+    x: "3.5",
+    y: "5",
+    width: "17",
+    height: "15",
+    rx: "2"
+  }), /*#__PURE__*/React.createElement("path", {
+    d: "M3.5 10h17M8 3v4M16 3v4"
+  })),
+  arr: p => /*#__PURE__*/React.createElement("svg", _extends({
+    width: "13",
+    height: "13",
+    viewBox: "0 0 24 24",
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: "1.8",
+    strokeLinecap: "round",
+    strokeLinejoin: "round",
+    "aria-hidden": "true"
+  }, p), /*#__PURE__*/React.createElement("path", {
+    d: "M5 12h14M13 6l6 6-6 6"
+  })),
+  back: p => /*#__PURE__*/React.createElement("svg", _extends({
+    width: "16",
+    height: "16",
+    viewBox: "0 0 24 24",
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: "1.8",
+    strokeLinecap: "round",
+    strokeLinejoin: "round",
+    "aria-hidden": "true"
+  }, p), /*#__PURE__*/React.createElement("path", {
+    d: "M19 12H5M11 6l-6 6 6 6"
+  })),
+  down: p => /*#__PURE__*/React.createElement("svg", _extends({
+    width: "14",
+    height: "14",
+    viewBox: "0 0 24 24",
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: "1.7",
+    strokeLinecap: "round",
+    strokeLinejoin: "round",
+    "aria-hidden": "true"
+  }, p), /*#__PURE__*/React.createElement("path", {
+    d: "M12 4v11M7 11l5 5 5-5M5 20h14"
+  })),
+  link: p => /*#__PURE__*/React.createElement("svg", _extends({
+    width: "14",
+    height: "14",
+    viewBox: "0 0 24 24",
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: "1.7",
+    strokeLinecap: "round",
+    strokeLinejoin: "round",
+    "aria-hidden": "true"
+  }, p), /*#__PURE__*/React.createElement("path", {
+    d: "M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.7-5.7l-1 1"
+  }), /*#__PURE__*/React.createElement("path", {
+    d: "M14 10a4 4 0 00-5.7 0l-3 3a4 4 0 005.7 5.7l1-1"
+  }))
+};
+// адрес сайта в читаемом виде: кириллические домены приходят в punycode (xn--…)
+const evPuny = s => {
+  const out = [];
+  let n = 128,
+    i = 0,
+    bias = 72;
+  const d = s.lastIndexOf("-");
+  for (let j = 0; j < (d > 0 ? d : 0); j++) out.push(s.charCodeAt(j));
+  const adapt = (delta, num, first) => {
+    delta = first ? Math.floor(delta / 700) : delta >> 1;
+    delta += Math.floor(delta / num);
+    let k = 0;
+    for (; delta > 455; k += 36) delta = Math.floor(delta / 35);
+    return k + Math.floor(36 * delta / (delta + 38));
+  };
+  for (let p = d > 0 ? d + 1 : 0; p < s.length;) {
+    const oldi = i;
+    let w = 1;
+    for (let k = 36;; k += 36) {
+      const c = s.charCodeAt(p++);
+      const dg = c - 48 < 10 ? c - 22 : c - 65 < 26 ? c - 65 : c - 97 < 26 ? c - 97 : 36;
+      if (dg >= 36 || p > s.length + 1) return null;
+      i += dg * w;
+      const t = k <= bias ? 1 : k >= bias + 26 ? 26 : k - bias;
+      if (dg < t) break;
+      w *= 36 - t;
+    }
+    bias = adapt(i - oldi, out.length + 1, oldi === 0);
+    n += Math.floor(i / (out.length + 1));
+    i %= out.length + 1;
+    out.splice(i++, 0, n);
+  }
+  return String.fromCodePoint(...out);
+};
+const evHost = u => {
+  try {
+    return new URL(u).hostname.replace(/^www\./, "").split(".").map(x => x.startsWith("xn--") ? evPuny(x.slice(4)) || x : x).join(".");
+  } catch {
+    return "";
+  }
+};
+function EvAvatars({
+  people,
+  lg
+}) {
+  const p = (people || []).filter(a => a && a.name).slice(0, 3);
+  if (!p.length) return null;
+  return /*#__PURE__*/React.createElement("span", {
+    className: "ev-ppl",
+    "aria-hidden": "true"
+  }, p.map((a, i) => /*#__PURE__*/React.createElement("span", {
+    key: i,
+    className: "ev-av" + (lg ? " lg" : "")
+  }, initials(a.name))));
+}
+
+// Плашка над выпуском дня: ближайшие мероприятия и свежие итоги от коллег.
+// Нечего показать — плашки нет вовсе: пустой блок над передовицей хуже отсутствия.
+function EvStrip({
+  data
+}) {
+  const up = data && data.upcoming || [],
+    doc = (data && data.docs || []).find(d => d.fresh);
+  if (!up.length && !doc) return null;
+  const click = (what, id) => trkEvent({
+    kind: "ui",
+    page: "overview",
+    payload: {
+      action: "event_strip",
+      what,
+      id: id || null
+    }
+  });
+  return /*#__PURE__*/React.createElement("nav", {
+    className: "ev-strip",
+    "aria-label": "\u0410\u043D\u043E\u043D\u0441 \u043C\u0435\u0440\u043E\u043F\u0440\u0438\u044F\u0442\u0438\u0439"
+  }, /*#__PURE__*/React.createElement("a", {
+    className: "ev-strip-h",
+    href: "#events",
+    onClick: () => click("head")
+  }, /*#__PURE__*/React.createElement(EvIc.cal, null), /*#__PURE__*/React.createElement("span", null, "\u0410\u043D\u043E\u043D\u0441 \u043C\u0435\u0440\u043E\u043F\u0440\u0438\u044F\u0442\u0438\u0439")), up.length > 0 && /*#__PURE__*/React.createElement("div", {
+    className: "ev-strip-list"
+  }, up.slice(0, 3).map(e => {
+    const soon = evSoon(e, data.today);
+    return /*#__PURE__*/React.createElement("a", {
+      key: e.id,
+      className: "ev-strip-it",
+      href: "#events",
+      onClick: () => click("event", e.id),
+      "data-tip": e.title.length > 36 ? e.title : undefined
+    }, /*#__PURE__*/React.createElement("b", null, evDate(e), e.online ? " · онлайн" : e.place ? ` · ${e.place.split(",")[0]}` : "", soon && /*#__PURE__*/React.createElement("span", {
+      className: "ev-soon"
+    }, soon)), /*#__PURE__*/React.createElement("span", null, e.title));
+  })), doc && /*#__PURE__*/React.createElement("a", {
+    className: "ev-strip-j",
+    href: evDocUrl(doc.id),
+    onClick: () => click("doc", doc.id),
+    "data-tip": `${evWho(doc.authors)} ${evVerb(doc.authors)}: ${doc.title}`
+  }, /*#__PURE__*/React.createElement("b", null, "\u0418\u0442\u043E\u0433\u0438 \u043E\u0442 \u043A\u043E\u043B\u043B\u0435\u0433", /*#__PURE__*/React.createElement("span", {
+    className: "ev-new"
+  }, "\u043D\u043E\u0432\u043E\u0435")), /*#__PURE__*/React.createElement("span", null, doc.title)), /*#__PURE__*/React.createElement("a", {
+    className: "ev-strip-all",
+    href: "#events",
+    onClick: () => click("all")
+  }, /*#__PURE__*/React.createElement("span", null, "\u0412\u0441\u0435 \u043C\u0435\u0440\u043E\u043F\u0440\u0438\u044F\u0442\u0438\u044F"), /*#__PURE__*/React.createElement(EvIc.arr, null)));
+}
+
+// Запись «Итоги от коллег» — первой группой в колонке новостей, пока итоги свежие
+function EvNews({
+  docs
+}) {
+  const ds = (docs || []).filter(d => d.fresh);
+  if (!ds.length) return null;
+  return /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
+    className: "bf-news-g"
+  }, "\u0418\u0442\u043E\u0433\u0438 \u043E\u0442 \u043A\u043E\u043B\u043B\u0435\u0433"), ds.map(d => /*#__PURE__*/React.createElement("a", {
+    key: d.id,
+    className: "ev-nw",
+    href: evDocUrl(d.id),
+    onClick: () => trkEvent({
+      kind: "news_click",
+      page: "overview",
+      payload: {
+        url: evDocUrl(d.id),
+        source: "events",
+        group: "colleagues",
+        title: d.title
+      }
+    })
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "ev-nw-t"
+  }, d.title), d.annotation && /*#__PURE__*/React.createElement("div", {
+    className: "ev-nw-s"
+  }, d.annotation), /*#__PURE__*/React.createElement("div", {
+    className: "ev-nw-m"
+  }, /*#__PURE__*/React.createElement(EvAvatars, {
+    people: d.authors
+  }), /*#__PURE__*/React.createElement("span", null, evWho(d.authors) ? `${evWho(d.authors)} ${evVerb(d.authors)} · ` : "", evKind(d).toLowerCase(), ", ", evPages(d.pages))))));
+}
+function EvRow({
+  e,
+  today,
+  past
+}) {
+  const s = evSpan(e),
+    soon = past ? null : evSoon(e, today);
+  const meta = [e.organizer, e.place || (e.online ? "онлайн" : "")].filter(Boolean);
+  const n = (e.sources || []).length;
+  const from = e.by_colleague ? "добавлено коллегой" : n > 1 ? `${n} ${plural(n, "источник", "источника", "источников")}` : e.sources[0] && e.sources[0] !== e.organizer ? e.sources[0] : "сайт организатора";
+  return /*#__PURE__*/React.createElement("a", {
+    className: "ev-row",
+    href: e.url || undefined,
+    target: "_blank",
+    rel: "noopener noreferrer",
+    onClick: () => trkEvent({
+      kind: "news_click",
+      page: "events",
+      payload: {
+        url: e.url,
+        source: "events",
+        group: past ? "past" : "upcoming",
+        title: e.title
+      }
+    })
+  }, past ? /*#__PURE__*/React.createElement("span", {
+    className: "ev-pd"
+  }, evDate(e)) : /*#__PURE__*/React.createElement("div", {
+    className: "ev-date"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "ev-d"
+  }, s.d), /*#__PURE__*/React.createElement("div", {
+    className: "ev-m"
+  }, s.m)), /*#__PURE__*/React.createElement("div", {
+    className: "ev-main"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "ev-t"
+  }, e.title, soon && /*#__PURE__*/React.createElement("span", {
+    className: "ev-tag soon"
+  }, soon)), /*#__PURE__*/React.createElement("div", {
+    className: "ev-meta"
+  }, meta.map((x, i) => /*#__PURE__*/React.createElement(React.Fragment, {
+    key: i
+  }, /*#__PURE__*/React.createElement("span", null, x), /*#__PURE__*/React.createElement("i", null, "\xB7"))), /*#__PURE__*/React.createElement("span", {
+    "data-tip": n > 1 ? e.sources.join(", ") : undefined
+  }, from)), !past && e.note && /*#__PURE__*/React.createElement("div", {
+    className: "ev-note"
+  }, e.note)), /*#__PURE__*/React.createElement("div", {
+    className: "ev-side"
+  }, /*#__PURE__*/React.createElement(Ic.ext, null)));
+}
+
+// Карточка итогов: обложка, кто делится, о чём, действия
+function EvJournal({
+  d
+}) {
+  const e = d.event || {},
+    open = evDocUrl(d.id),
+    names = (d.authors || []).map(a => a.name).filter(Boolean);
+  const caseItem = {
+    kind: "news",
+    url: location.origin + location.pathname + open,
+    title: d.title,
+    meta: {
+      source: "events",
+      domain: "AuditLens · итоги от коллег",
+      ts: d.published_at,
+      summary: d.annotation || "",
+      group: "events"
+    }
+  };
+  return /*#__PURE__*/React.createElement("article", {
+    className: "surface ev-j"
+  }, /*#__PURE__*/React.createElement("a", {
+    className: "ev-cover",
+    href: open,
+    "aria-label": `Читать: ${d.title}`
+  }, /*#__PURE__*/React.createElement("img", {
+    src: `/api/events/doc/${d.id}/page/1?v=${d.v}`,
+    alt: "",
+    loading: "lazy"
+  }), /*#__PURE__*/React.createElement("span", {
+    className: "pg"
+  }, d.pages, " \u0441\u0442\u0440.")), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
+    className: "ev-j-eb"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "ev-tag reg"
+  }, evKind(d)), e.title && /*#__PURE__*/React.createElement("span", null, e.title), e.starts_on && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("i", null, "\xB7"), /*#__PURE__*/React.createElement("span", null, evDate(e), " ", evSpan(e).y)), e.place && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("i", null, "\xB7"), /*#__PURE__*/React.createElement("span", null, e.place))), /*#__PURE__*/React.createElement("h3", {
+    className: "ev-j-t"
+  }, /*#__PURE__*/React.createElement("a", {
+    href: open
+  }, d.title)), names.length > 0 && /*#__PURE__*/React.createElement("div", {
+    className: "ev-by"
+  }, /*#__PURE__*/React.createElement(EvAvatars, {
+    people: d.authors,
+    lg: true
+  }), /*#__PURE__*/React.createElement("span", null, /*#__PURE__*/React.createElement("b", null, names.slice(0, 4).join(", "), names.length > 4 ? ` и ещё ${names.length - 4}` : ""), " ", /*#__PURE__*/React.createElement("span", {
+    className: "ev-by-m"
+  }, evVerb(d.authors), d.published_at ? ` · опубликовано ${fmtDateMsk(d.published_at)}` : ""))), d.annotation && /*#__PURE__*/React.createElement("p", {
+    className: "ev-j-txt"
+  }, d.annotation), (d.highlights || []).length > 0 && /*#__PURE__*/React.createElement("ul", {
+    className: "ev-main-list"
+  }, d.highlights.map((h, i) => /*#__PURE__*/React.createElement("li", {
+    key: i
+  }, h))), /*#__PURE__*/React.createElement("div", {
+    className: "ev-acts"
+  }, /*#__PURE__*/React.createElement("a", {
+    className: "btn btn-primary",
+    href: open
+  }, "\u0427\u0438\u0442\u0430\u0442\u044C ", evKind(d).toLowerCase()), /*#__PURE__*/React.createElement("a", {
+    className: "btn btn-ghost",
+    href: `/api/events/doc/${d.id}/file`,
+    download: d.filename,
+    onClick: () => evTrk("event_doc_download", {
+      doc: d.id,
+      from: "card"
+    })
+  }, /*#__PURE__*/React.createElement(EvIc.down, null), "\u0421\u043A\u0430\u0447\u0430\u0442\u044C PDF"), /*#__PURE__*/React.createElement(CaseAddBtn, {
+    variant: "ghost",
+    item: caseItem,
+    src: "event_doc"
+  }))));
+}
+
+// Чтение журнала: страницы картинками во всю рабочую область, слева содержание,
+// справа все ссылки документа. На телефоне — страницы во всю ширину и полоса действий внизу.
+function EvReader({
+  docId,
+  startPage,
+  onClose
+}) {
+  const [d, setD] = useState(null);
+  const [err, setErr] = useState(null);
+  const [pg, setPg] = useState(1);
+  const [zoom, setZoom] = useState(1);
+  const [links, setLinks] = useState(false); // список ссылок на узком экране
+  const [copied, setCopied] = useState(false);
+  const pagesRef = useRef(null),
+    thRef = useRef(null),
+    seen = useRef({
+      max: 1,
+      t0: Date.now(),
+      pages: 0
+    });
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  useEffect(() => {
+    let on = true;
+    setD(null);
+    setErr(null);
+    seen.current = {
+      max: 1,
+      t0: Date.now(),
+      pages: 0
+    };
+    apiFetch(`/api/events/doc/${docId}`).then(x => {
+      if (!on) return;
+      setD(x);
+      seen.current.pages = x.pages;
+      evTrk("event_doc_open", {
+        doc: docId
+      });
+    }).catch(e => {
+      if (on) setErr(String(e && e.message || e));
+    });
+    return () => {
+      on = false;
+      const s = seen.current;
+      if (s.pages) evTrk("event_doc_read", {
+        doc: docId,
+        max_page: s.max,
+        pages: s.pages,
+        sec: Math.round((Date.now() - s.t0) / 1000)
+      });
+    };
+  }, [docId]);
+  useEffect(() => {
+    rvScrollLock(+1);
+    const h = e => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        onCloseRef.current && onCloseRef.current();
+      }
+    };
+    document.addEventListener("keydown", h);
+    return () => {
+      rvScrollLock(-1);
+      document.removeEventListener("keydown", h);
+    };
+  }, []);
+  const jump = n => {
+    const box = pagesRef.current,
+      el = box && box.querySelector(`[data-n="${n}"]`);
+    if (el) box.scrollTop = el.offsetTop - 10;
+  };
+  useEffect(() => {
+    if (!d) return;
+    const n = Math.min(Math.max(1, +startPage || 1), d.pages);
+    if (n > 1) {
+      const id = requestAnimationFrame(() => jump(n));
+      return () => cancelAnimationFrame(id);
+    }
+  }, [d, startPage]);
+  const onScroll = () => {
+    const box = pagesRef.current;
+    if (!box) return;
+    const mid = box.scrollTop + box.clientHeight * 0.4;
+    let n = 1;
+    box.querySelectorAll(".ev-pgw").forEach(p => {
+      if (p.offsetTop <= mid) n = +p.dataset.n;
+    });
+    if (n !== pg) {
+      setPg(n);
+      seen.current.max = Math.max(seen.current.max, n);
+      const th = thRef.current,
+        b = th && th.querySelector(`[data-n="${n}"]`);
+      if (b && th.clientHeight && (b.offsetTop < th.scrollTop || b.offsetTop + b.offsetHeight > th.scrollTop + th.clientHeight)) th.scrollTop = b.offsetTop - 20;
+    }
+  };
+  const copy = () => {
+    const u = location.origin + location.pathname + evDocUrl(docId, pg);
+    try {
+      navigator.clipboard.writeText(u).then(() => {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1800);
+      }).catch(() => {});
+    } catch {}
+    evTrk("event_doc_link", {
+      doc: docId,
+      page: pg
+    });
+  };
+  const ev = d && d.event || {};
+  const orgHost = ev.url ? evHost(ev.url) : "";
+  // ссылки документа одним списком: сначала сайт организатора, потом остальное; повторы убираем
+  const uniq = [];
+  const got = new Set();
+  (d && d.links || []).forEach(l => {
+    if (got.has(l.u)) return;
+    got.add(l.u);
+    uniq.push(l);
+  });
+  const isOrg = l => {
+    const h = evHost(l.u);
+    return !!orgHost && (h === orgHost || h.endsWith("." + orgHost));
+  };
+  const org = uniq.filter(isOrg),
+    rest = uniq.filter(l => !isOrg(l));
+  const linkRow = (l, i) => {
+    let path = "";
+    try {
+      path = decodeURIComponent(new URL(l.u).pathname).replace(/\/$/, "");
+    } catch {}
+    return /*#__PURE__*/React.createElement("a", {
+      key: i,
+      className: "ev-rl",
+      href: l.u,
+      target: "_blank",
+      rel: "noopener noreferrer",
+      onClick: () => trkEvent({
+        kind: "news_click",
+        page: "events",
+        payload: {
+          url: l.u,
+          source: "event_doc",
+          group: "links",
+          title: d.title
+        }
+      })
+    }, /*#__PURE__*/React.createElement("b", null, evHost(l.u)), /*#__PURE__*/React.createElement("span", null, "\u0441\u0442\u0440. ", l.p, path && path.length > 1 ? ` · ${path.length > 36 ? path.slice(0, 34) + "…" : path}` : ""));
+  };
+  const caseItem = d && {
+    kind: "news",
+    url: location.origin + location.pathname + evDocUrl(docId),
+    title: d.title,
+    meta: {
+      source: "events",
+      domain: "AuditLens · итоги от коллег",
+      ts: d.published_at,
+      summary: d.annotation || "",
+      group: "events"
+    }
+  };
+  const size = n => (d && d.sizes || []).find(s => s.n === n) || {
+    w: 595,
+    h: 842
+  };
+  const pages = d ? Array.from({
+    length: d.pages
+  }, (_, i) => i + 1) : [];
+  return ReactDOM.createPortal(/*#__PURE__*/React.createElement("div", {
+    className: "ev-rd",
+    role: "dialog",
+    "aria-modal": "true",
+    "aria-label": d ? d.title : "Документ",
+    style: {
+      "--ev-zoom": zoom
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "ev-rd-top"
+  }, /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "icon-btn",
+    onClick: onClose,
+    "aria-label": "\u0417\u0430\u043A\u0440\u044B\u0442\u044C",
+    "data-tip": "\u0417\u0430\u043A\u0440\u044B\u0442\u044C \xB7 Esc"
+  }, /*#__PURE__*/React.createElement(EvIc.back, null)), /*#__PURE__*/React.createElement("div", {
+    className: "ev-rd-ttl"
+  }, /*#__PURE__*/React.createElement("b", null, d ? d.title : err ? "Документ не открылся" : "Открываю…"), d && /*#__PURE__*/React.createElement("span", null, [(d.authors || []).map(a => a.name).filter(Boolean).join(", "), ev.title ? `${ev.title}${ev.starts_on ? `, ${evDate(ev)} ${evSpan(ev).y}` : ""}` : ""].filter(Boolean).join(" · "))), d && /*#__PURE__*/React.createElement("span", {
+    className: "ev-rd-pg",
+    role: "status"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "desk"
+  }, "\u0421\u0442\u0440\u0430\u043D\u0438\u0446\u0430 "), pg, " \u0438\u0437 ", d.pages), d && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("span", {
+    className: "ev-rd-zoom desk"
+  }, /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    "aria-label": "\u041C\u0435\u043B\u044C\u0447\u0435",
+    disabled: zoom <= 0.71,
+    onClick: () => setZoom(z => Math.max(0.7, +(z - 0.1).toFixed(2)))
+  }, "\u2212"), /*#__PURE__*/React.createElement("span", null, Math.round(zoom * 100), "%"), /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    "aria-label": "\u041A\u0440\u0443\u043F\u043D\u0435\u0435",
+    disabled: zoom >= 1.59,
+    onClick: () => setZoom(z => Math.min(1.6, +(z + 0.1).toFixed(2)))
+  }, "+")), /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "btn btn-ghost btn-sm desk",
+    onClick: copy,
+    "data-tip": "\u0421\u0441\u044B\u043B\u043A\u0430 \u043D\u0430 \u044D\u0442\u0443 \u0441\u0442\u0440\u0430\u043D\u0438\u0446\u0443 \u0436\u0443\u0440\u043D\u0430\u043B\u0430"
+  }, /*#__PURE__*/React.createElement(EvIc.link, null), copied ? "Скопировано" : "Ссылка"), /*#__PURE__*/React.createElement("span", {
+    className: "desk"
+  }, /*#__PURE__*/React.createElement(CaseAddBtn, {
+    variant: "ghost",
+    item: caseItem,
+    src: "event_doc"
+  })), /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "btn btn-ghost btn-sm ev-rd-lk" + (links ? " on" : ""),
+    "aria-expanded": links,
+    onClick: () => setLinks(v => !v)
+  }, "\u0421\u0441\u044B\u043B\u043A\u0438 \xB7 ", uniq.length), /*#__PURE__*/React.createElement("a", {
+    className: "btn btn-primary btn-sm desk",
+    href: `/api/events/doc/${docId}/file`,
+    download: d.filename,
+    onClick: () => evTrk("event_doc_download", {
+      doc: docId,
+      from: "reader",
+      page: pg
+    })
+  }, /*#__PURE__*/React.createElement(EvIc.down, null), "\u0421\u043A\u0430\u0447\u0430\u0442\u044C PDF"))), err ? /*#__PURE__*/React.createElement("div", {
+    className: "ev-rd-err"
+  }, /*#__PURE__*/React.createElement(ErrState, {
+    msg: /404/.test(err) ? "Документ снят с публикации или ссылка устарела" : err
+  }), /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "btn btn-ghost",
+    onClick: onClose
+  }, "\u041A \u043C\u0435\u0440\u043E\u043F\u0440\u0438\u044F\u0442\u0438\u044F\u043C")) : !d ? /*#__PURE__*/React.createElement("div", {
+    className: "ev-rd-err"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "skel",
+    style: {
+      width: "min(820px,92%)",
+      aspectRatio: "595/842",
+      borderRadius: 4
+    }
+  })) : /*#__PURE__*/React.createElement("div", {
+    className: "ev-rd-body"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "ev-rd-th",
+    ref: thRef
+  }, pages.map(n => /*#__PURE__*/React.createElement("button", {
+    key: n,
+    type: "button",
+    className: "ev-th" + (n === pg ? " on" : ""),
+    "data-n": n,
+    onClick: () => jump(n),
+    "aria-label": `Страница ${n}`,
+    "aria-current": n === pg ? "page" : undefined
+  }, /*#__PURE__*/React.createElement("img", {
+    src: `/api/events/doc/${docId}/page/${n}?t=1&v=${d.v}`,
+    alt: "",
+    loading: "lazy",
+    style: {
+      aspectRatio: `${size(n).w}/${size(n).h}`
+    }
+  }), /*#__PURE__*/React.createElement("span", null, n, (d.sections || [])[n - 1] ? ` · ${d.sections[n - 1]}` : "")))), /*#__PURE__*/React.createElement("div", {
+    className: "ev-rd-pages",
+    ref: pagesRef,
+    onScroll: onScroll
+  }, pages.map(n => /*#__PURE__*/React.createElement("div", {
+    key: n,
+    className: "ev-pgw",
+    "data-n": n,
+    style: {
+      aspectRatio: `${size(n).w}/${size(n).h}`
+    }
+  }, /*#__PURE__*/React.createElement("img", {
+    src: `/api/events/doc/${docId}/page/${n}?v=${d.v}`,
+    alt: `Страница ${n}`,
+    loading: n > 2 ? "lazy" : undefined
+  }), (d.links || []).filter(l => l.p === n).map((l, i) => /*#__PURE__*/React.createElement("a", {
+    key: i,
+    href: l.u,
+    target: "_blank",
+    rel: "noopener noreferrer",
+    "aria-label": evHost(l.u),
+    "data-tip": evHost(l.u),
+    style: {
+      left: l.l + "%",
+      top: l.t + "%",
+      width: l.w + "%",
+      height: l.h + "%"
+    },
+    onClick: () => trkEvent({
+      kind: "news_click",
+      page: "events",
+      payload: {
+        url: l.u,
+        source: "event_doc",
+        group: "page",
+        title: d.title
+      }
+    })
+  }))))), /*#__PURE__*/React.createElement("aside", {
+    className: "ev-rd-side" + (links ? " open" : "")
+  }, /*#__PURE__*/React.createElement("h3", {
+    className: "eyebrow"
+  }, "\u0421\u0441\u044B\u043B\u043A\u0438 \u0438\u0437 \u0434\u043E\u043A\u0443\u043C\u0435\u043D\u0442\u0430 \xB7 ", uniq.length), /*#__PURE__*/React.createElement("div", {
+    className: "ev-hint"
+  }, "\u0412\u0441\u0435 \u0441\u0441\u044B\u043B\u043A\u0438 \u0441\u043E \u0441\u0442\u0440\u0430\u043D\u0438\u0446 \u043E\u0434\u043D\u0438\u043C \u0441\u043F\u0438\u0441\u043A\u043E\u043C. \u041D\u0430 \u0441\u0430\u043C\u0438\u0445 \u0441\u0442\u0440\u0430\u043D\u0438\u0446\u0430\u0445 \u043E\u043D\u0438 \u0442\u043E\u0436\u0435 \u043D\u0430\u0436\u0438\u043C\u0430\u044E\u0442\u0441\u044F."), !uniq.length && /*#__PURE__*/React.createElement("div", {
+    className: "ev-hint"
+  }, "\u0412 \u044D\u0442\u043E\u043C \u0434\u043E\u043A\u0443\u043C\u0435\u043D\u0442\u0435 \u0441\u0441\u044B\u043B\u043E\u043A \u043D\u0435\u0442."), org.length > 0 && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
+    className: "ev-rd-g"
+  }, "\u041E\u0440\u0433\u0430\u043D\u0438\u0437\u0430\u0442\u043E\u0440 \xB7 ", org.length), org.map(linkRow)), rest.length > 0 && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
+    className: "ev-rd-g"
+  }, org.length ? "Публикации и материалы" : "Ссылки", " \xB7 ", rest.length), rest.map(linkRow)))), d && /*#__PURE__*/React.createElement("div", {
+    className: "ev-rd-bot"
+  }, /*#__PURE__*/React.createElement("a", {
+    className: "btn btn-ghost",
+    href: `/api/events/doc/${docId}/file`,
+    download: d.filename,
+    onClick: () => evTrk("event_doc_download", {
+      doc: docId,
+      from: "reader",
+      page: pg
+    })
+  }, /*#__PURE__*/React.createElement(EvIc.down, null), "\u0421\u043A\u0430\u0447\u0430\u0442\u044C"), /*#__PURE__*/React.createElement(CaseAddBtn, {
+    variant: "ghost",
+    item: caseItem,
+    src: "event_doc"
+  }), /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "btn btn-ghost",
+    onClick: copy
+  }, /*#__PURE__*/React.createElement(EvIc.link, null), copied ? "Скопировано" : "Ссылка"))), document.body);
+}
+function EventsPage({
+  params
+}) {
+  const [data, setData] = useState(null);
+  const [err, setErr] = useState(null);
+  const [all, setAll] = useState(false);
+  // раздел остаётся смонтированным, когда скрыт (params приходит пустым) — помним последний адрес
+  const last = useRef({});
+  if (params) last.current = params;
+  const prm = last.current || {};
+  const docId = /^\d+$/.test(prm.doc || "") ? +prm.doc : null;
+  const tab = prm.tab === "results" || docId && prm.tab !== "announce" ? "results" : "announce";
+  const load = useCallback(() => apiFetch("/api/events").then(d => {
+    setData(d);
+    setErr(null);
+  }).catch(e => setErr(String(e && e.message || e))), []);
+  useEffect(() => {
+    load();
+  }, [load]);
+  const closeDoc = () => {
+    location.hash = "#events?tab=results";
+  };
+  if (err && !data) return /*#__PURE__*/React.createElement(ErrState, {
+    msg: err
+  });
+  if (!data) return /*#__PURE__*/React.createElement(LoadingPage, null);
+  const up = data.upcoming || [],
+    docs = data.docs || [],
+    past = data.past || [];
+  const topical = up.filter(e => e.topical),
+    shown = all ? up : topical;
+  const groups = [];
+  shown.forEach(e => {
+    const a = evDt(e.starts_on),
+      cur = evDt(data.today);
+    // идущее сейчас многодневное мероприятие стоит в текущем месяце, а не в месяце начала
+    const k = evDays(e.starts_on, data.today) < 0 ? `${cur.y}-${cur.m}` : `${a.y}-${a.m}`;
+    const lab = evDays(e.starts_on, data.today) < 0 ? `${EV_MON_N[cur.m - 1]} ${cur.y}` : `${EV_MON_N[a.m - 1]} ${a.y}`;
+    let g = groups.find(x => x.k === k);
+    if (!g) {
+      g = {
+        k,
+        lab,
+        items: []
+      };
+      groups.push(g);
+    }
+    g.items.push(e);
+  });
+  const sitesOk = (data.sites || []).filter(s => s.ok_at && !s.error);
+  const sitesBad = (data.sites || []).filter(s => s.error);
+  const at = data.collected_at ? fmtDateMsk(data.collected_at) : "";
+  return /*#__PURE__*/React.createElement("div", {
+    className: "fade-in evp"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "fy-seg-mob"
+  }, /*#__PURE__*/React.createElement(OvSeg, {
+    page: "events"
+  })), /*#__PURE__*/React.createElement(PageHead, {
+    eyebrow: "\u041D\u043E\u0432\u043E\u0441\u0442\u043D\u044B\u0435 \u043E\u0431\u0437\u043E\u0440\u044B",
+    title: "\u041C\u0435\u0440\u043E\u043F\u0440\u0438\u044F\u0442\u0438\u044F",
+    meta: "\u041E\u0442\u0440\u0430\u0441\u043B\u0435\u0432\u044B\u0435 \u043A\u043E\u043D\u0444\u0435\u0440\u0435\u043D\u0446\u0438\u0438, \u0444\u043E\u0440\u0443\u043C\u044B \u0438 \u0432\u0435\u0431\u0438\u043D\u0430\u0440\u044B: \u0447\u0442\u043E \u0432\u043F\u0435\u0440\u0435\u0434\u0438 \u0438 \u0447\u0442\u043E \u0440\u0430\u0441\u0441\u043A\u0430\u0437\u0430\u043B\u0438 \u043A\u043E\u043B\u043B\u0435\u0433\u0438, \u043A\u043E\u0442\u043E\u0440\u044B\u0435 \u0442\u0430\u043C \u0431\u044B\u043B\u0438."
+  }), /*#__PURE__*/React.createElement("div", {
+    className: "ev-bar"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "ptabs",
+    role: "tablist",
+    "aria-label": "\u041C\u0435\u0440\u043E\u043F\u0440\u0438\u044F\u0442\u0438\u044F"
+  }, /*#__PURE__*/React.createElement("a", {
+    role: "tab",
+    "aria-selected": tab === "announce",
+    className: "ptab" + (tab === "announce" ? " on" : ""),
+    href: "#events"
+  }, "\u0410\u043D\u043E\u043D\u0441\u044B ", /*#__PURE__*/React.createElement("span", {
+    className: "ptab-n"
+  }, topical.length)), /*#__PURE__*/React.createElement("a", {
+    role: "tab",
+    "aria-selected": tab === "results",
+    className: "ptab" + (tab === "results" ? " on" : ""),
+    href: "#events?tab=results"
+  }, "\u0418\u0442\u043E\u0433\u0438 ", /*#__PURE__*/React.createElement("span", {
+    className: "ptab-n"
+  }, docs.length))), tab === "announce" && up.length > topical.length && /*#__PURE__*/React.createElement("div", {
+    className: "seg",
+    role: "group",
+    "aria-label": "\u041A\u0430\u043A\u0438\u0435 \u043C\u0435\u0440\u043E\u043F\u0440\u0438\u044F\u0442\u0438\u044F \u043F\u043E\u043A\u0430\u0437\u0430\u0442\u044C"
+  }, /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "seg-btn" + (!all ? " on" : ""),
+    "aria-pressed": !all,
+    onClick: () => setAll(false)
+  }, "\u041F\u043E \u0442\u0435\u043C\u0435 \u0430\u0443\u0434\u0438\u0442\u0430 \xB7 ", topical.length), /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "seg-btn" + (all ? " on" : ""),
+    "aria-pressed": all,
+    onClick: () => setAll(true)
+  }, "\u0412\u0441\u0435 \xB7 ", up.length))), tab === "announce" ? /*#__PURE__*/React.createElement("div", {
+    className: "ev-layout"
+  }, /*#__PURE__*/React.createElement("div", null, groups.length ? groups.map(g => /*#__PURE__*/React.createElement(React.Fragment, {
+    key: g.k
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "ev-month"
+  }, /*#__PURE__*/React.createElement("h2", {
+    className: "eyebrow"
+  }, g.lab), /*#__PURE__*/React.createElement("span", {
+    className: "n"
+  }, g.items.length)), /*#__PURE__*/React.createElement("div", {
+    className: "surface ev-list"
+  }, g.items.map(e => /*#__PURE__*/React.createElement(EvRow, {
+    key: e.id,
+    e: e,
+    today: data.today
+  }))))) : /*#__PURE__*/React.createElement(EmptyState, {
+    title: "\u0410\u043D\u043E\u043D\u0441\u043E\u0432 \u043F\u043E\u043A\u0430 \u043D\u0435\u0442",
+    text: data.collected_at ? "На сайтах организаторов ближайших мероприятий по теме не нашлось." : "Первый сбор с сайтов организаторов ещё не прошёл."
+  }), groups.length > 0 && !all && up.length > topical.length && /*#__PURE__*/React.createElement("p", {
+    className: "ev-hint ev-foot-n"
+  }, "\u041F\u043E\u043A\u0430\u0437\u0430\u043D\u044B \u043C\u0435\u0440\u043E\u043F\u0440\u0438\u044F\u0442\u0438\u044F \u043F\u043E \u0442\u0435\u043C\u0435 \u0440\u043E\u0437\u043D\u0438\u0447\u043D\u043E\u0433\u043E \u0430\u0443\u0434\u0438\u0442\u0430. \u0415\u0449\u0451 ", up.length - topical.length, " \u2014 \u043F\u043E\u0434 \u043F\u0435\u0440\u0435\u043A\u043B\u044E\u0447\u0430\u0442\u0435\u043B\u0435\u043C \xAB\u0412\u0441\u0435\xBB.")), /*#__PURE__*/React.createElement("aside", {
+    className: "ev-aside"
+  }, docs[0] && /*#__PURE__*/React.createElement("section", {
+    className: "surface ev-card"
+  }, /*#__PURE__*/React.createElement("h3", {
+    className: "eyebrow"
+  }, "\u0421\u0432\u0435\u0436\u0438\u0435 \u0438\u0442\u043E\u0433\u0438 \u043E\u0442 \u043A\u043E\u043B\u043B\u0435\u0433"), /*#__PURE__*/React.createElement("a", {
+    className: "ev-mini",
+    href: evDocUrl(docs[0].id)
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "ev-cover"
+  }, /*#__PURE__*/React.createElement("img", {
+    src: `/api/events/doc/${docs[0].id}/page/1?t=1&v=${docs[0].v}`,
+    alt: "",
+    loading: "lazy"
+  }), /*#__PURE__*/React.createElement("span", {
+    className: "pg"
+  }, docs[0].pages, " \u0441\u0442\u0440.")), /*#__PURE__*/React.createElement("span", null, /*#__PURE__*/React.createElement("span", {
+    className: "ev-mini-t"
+  }, docs[0].title), /*#__PURE__*/React.createElement("span", {
+    className: "ev-meta"
+  }, docs[0].event && docs[0].event.starts_on ? /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("span", null, evDate(docs[0].event)), /*#__PURE__*/React.createElement("i", null, "\xB7")) : null, /*#__PURE__*/React.createElement("span", null, evWho(docs[0].authors)))))), /*#__PURE__*/React.createElement("section", {
+    className: "surface ev-card"
+  }, /*#__PURE__*/React.createElement("h3", {
+    className: "eyebrow"
+  }, "\u041E\u0442\u043A\u0443\u0434\u0430 \u0430\u043D\u043E\u043D\u0441\u044B"), /*#__PURE__*/React.createElement("p", null, "\u0420\u0430\u0437 \u0432 \u0441\u0443\u0442\u043A\u0438 \u0447\u0438\u0442\u0430\u0435\u043C \u0441\u0430\u0439\u0442\u044B \u043E\u0440\u0433\u0430\u043D\u0438\u0437\u0430\u0442\u043E\u0440\u043E\u0432 \u0438 \u043A\u0430\u043B\u0435\u043D\u0434\u0430\u0440\u0438 \u043E\u0442\u0440\u0430\u0441\u043B\u0438, \u043F\u043E\u0432\u0442\u043E\u0440\u044B \u0441\u043A\u043B\u0435\u0438\u0432\u0430\u0435\u043C. \u041F\u0440\u043E\u0448\u0435\u0434\u0448\u0435\u0435 \u0438\u0437 \u0430\u043D\u043E\u043D\u0441\u043E\u0432 \u0443\u0445\u043E\u0434\u0438\u0442 \u0441\u0430\u043C\u043E."), /*#__PURE__*/React.createElement("ul", {
+    className: "ev-srcs"
+  }, sitesOk.map(s => /*#__PURE__*/React.createElement("li", {
+    key: s.key
+  }, /*#__PURE__*/React.createElement("a", {
+    href: s.url,
+    target: "_blank",
+    rel: "noopener noreferrer"
+  }, s.label), /*#__PURE__*/React.createElement("span", null, fmtDateMsk(s.ok_at)))), sitesBad.map(s => /*#__PURE__*/React.createElement("li", {
+    key: s.key,
+    className: "off"
+  }, /*#__PURE__*/React.createElement("a", {
+    href: s.url,
+    target: "_blank",
+    rel: "noopener noreferrer"
+  }, s.label), /*#__PURE__*/React.createElement("span", {
+    "data-tip": "\u0421\u0430\u0439\u0442 \u0441\u0435\u0433\u043E\u0434\u043D\u044F \u043D\u0435 \u043E\u0442\u043A\u0440\u044B\u043B\u0441\u044F \u2014 \u043F\u043E\u043A\u0430\u0437\u0430\u043D\u043E \u0442\u043E, \u0447\u0442\u043E \u0441\u043E\u0431\u0440\u0430\u043D\u043E \u0440\u0430\u043D\u044C\u0448\u0435"
+  }, "\u043D\u0435 \u043E\u0442\u043A\u0440\u044B\u043B\u0441\u044F", s.ok_at ? ` · данные от ${fmtDateMsk(s.ok_at)}` : "")))), /*#__PURE__*/React.createElement("p", {
+    className: "ev-card-n"
+  }, "\u041D\u0435\u0442 \u043D\u0443\u0436\u043D\u043E\u0433\u043E \u043C\u0435\u0440\u043E\u043F\u0440\u0438\u044F\u0442\u0438\u044F \u0438\u043B\u0438 \u0445\u043E\u0442\u0438\u0442\u0435 \u043F\u043E\u0434\u0435\u043B\u0438\u0442\u044C\u0441\u044F \u0438\u0442\u043E\u0433\u0430\u043C\u0438? \u041D\u0430\u043F\u0438\u0448\u0438\u0442\u0435 \u0432 \xAB\u041E\u0431\u0440\u0430\u0442\u043D\u0443\u044E \u0441\u0432\u044F\u0437\u044C\xBB \u0432\u043D\u0438\u0437\u0443 \u043C\u0435\u043D\u044E \u2014 \u0434\u043E\u0431\u0430\u0432\u0438\u043C.")))) : /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("section", {
+    className: "ev-sec"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "ev-sec-h"
+  }, /*#__PURE__*/React.createElement("h2", {
+    className: "eyebrow"
+  }, "\u0418\u0442\u043E\u0433\u0438 \u043E\u0442 \u043A\u043E\u043B\u043B\u0435\u0433"), /*#__PURE__*/React.createElement("span", {
+    className: "who"
+  }, "\u0436\u0443\u0440\u043D\u0430\u043B\u044B \u0438 \u043E\u0442\u0447\u0451\u0442\u044B \u0442\u0435\u0445, \u043A\u0442\u043E \u0431\u044B\u043B \u043D\u0430 \u043C\u0435\u0440\u043E\u043F\u0440\u0438\u044F\u0442\u0438\u0438")), docs.length ? docs.map(d => /*#__PURE__*/React.createElement(EvJournal, {
+    key: d.id,
+    d: d
+  })) : /*#__PURE__*/React.createElement(EmptyState, {
+    title: "\u0418\u0442\u043E\u0433\u043E\u0432 \u043F\u043E\u043A\u0430 \u043D\u0435\u0442",
+    text: "\u0417\u0434\u0435\u0441\u044C \u043F\u043E\u044F\u0432\u044F\u0442\u0441\u044F \u0436\u0443\u0440\u043D\u0430\u043B\u044B \u0438 \u043E\u0442\u0447\u0451\u0442\u044B \u043A\u043E\u043B\u043B\u0435\u0433 \u043E \u043C\u0435\u0440\u043E\u043F\u0440\u0438\u044F\u0442\u0438\u044F\u0445, \u043D\u0430 \u043A\u043E\u0442\u043E\u0440\u044B\u0445 \u043E\u043D\u0438 \u0431\u044B\u043B\u0438."
+  })), past.length > 0 && /*#__PURE__*/React.createElement("section", {
+    className: "ev-sec ev-past"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "ev-sec-h"
+  }, /*#__PURE__*/React.createElement("h2", {
+    className: "eyebrow"
+  }, "\u041F\u0440\u043E\u0448\u043B\u0438 \u043D\u0435\u0434\u0430\u0432\u043D\u043E"), /*#__PURE__*/React.createElement("span", {
+    className: "who"
+  }, "\u0438\u0442\u043E\u0433\u043E\u0432 \u043E\u0442 \u043A\u043E\u043B\u043B\u0435\u0433 \u043F\u043E\u043A\u0430 \u043D\u0435\u0442 \u2014 \u0435\u0441\u043B\u0438 \u0432\u044B \u0442\u0430\u043C \u0431\u044B\u043B\u0438, \u0440\u0430\u0441\u0441\u043A\u0430\u0436\u0438\u0442\u0435 \u0447\u0435\u0440\u0435\u0437 \xAB\u041E\u0431\u0440\u0430\u0442\u043D\u0443\u044E \u0441\u0432\u044F\u0437\u044C\xBB")), /*#__PURE__*/React.createElement("div", {
+    className: "surface ev-list"
+  }, past.slice(0, 12).map(e => /*#__PURE__*/React.createElement(EvRow, {
+    key: e.id,
+    e: e,
+    today: data.today,
+    past: true
+  }))))), docId && /*#__PURE__*/React.createElement(OverlayBoundary, {
+    name: "event-doc",
+    onClose: closeDoc
+  }, /*#__PURE__*/React.createElement(EvReader, {
+    docId: docId,
+    startPage: +prm.p || 1,
+    onClose: closeDoc
+  })));
+}
 function OverviewPage() {
   const [dg, setDg] = useState(null);
   const [summary, setSummary] = useState(null);
@@ -5980,6 +6932,11 @@ function OverviewPage() {
   const [research, setResearch] = useState(null);
   useEffect(() => {
     apiFetch("/api/overview/research").then(setResearch).catch(() => {});
+  }, []);
+  // анонс мероприятий и свежие итоги от коллег: плашка над выпуском и первая группа в ленте
+  const [evFront, setEvFront] = useState(null);
+  useEffect(() => {
+    apiFetch("/api/overview/events").then(setEvFront).catch(() => {});
   }, []);
   useEffect(() => {
     Promise.allSettled([loadDigest(), apiFetch("/api/summary")]).then(([d, s]) => {
@@ -6164,7 +7121,9 @@ function OverviewPage() {
     className: "fy-seg-mob"
   }, /*#__PURE__*/React.createElement(OvSeg, {
     page: "overview"
-  })), /*#__PURE__*/React.createElement(PersonalBand, null), /*#__PURE__*/React.createElement("header", {
+  })), /*#__PURE__*/React.createElement(PersonalBand, null), /*#__PURE__*/React.createElement(EvStrip, {
+    data: evFront
+  }), /*#__PURE__*/React.createElement("header", {
     style: {
       marginBottom: 26
     }
@@ -6545,7 +7504,9 @@ function OverviewPage() {
   }, "\u0443\u0441\u0442\u0430\u0440\u0435\u043B\u043E \xB7 \u0437\u0430 ", dmy(sec.news.stale_from) || sec.news.stale_from), newsAll > 0 && /*#__PURE__*/React.createElement("span", {
     className: "bf-news-cov",
     "data-tip": (nw.sources || []).map(s => `${s.name}: ${s.ok ? "ок" : s.skipped_reason || "—"}`).join("\n")
-  }, newsOk, " \u0438\u0437 ", newsAll, " \u0438\u0441\u0442\u043E\u0447\u043D\u0438\u043A\u043E\u0432")), newsGroups.length ? (() => {
+  }, newsOk, " \u0438\u0437 ", newsAll, " \u0438\u0441\u0442\u043E\u0447\u043D\u0438\u043A\u043E\u0432")), /*#__PURE__*/React.createElement(EvNews, {
+    docs: evFront && evFront.docs
+  }), newsGroups.length ? (() => {
     const NEWS_N = 8,
       total = newsGroups.reduce((a, g) => a + g.items.length, 0);
     let left = newsOpen ? Infinity : NEWS_N;
@@ -31581,7 +32542,8 @@ const PU_OV_API = {
   inbox: "Обратная связь",
   say: "Обратная связь",
   cases: "Аудит-дела",
-  profile: "Профиль"
+  profile: "Профиль",
+  events: "Мероприятия"
 };
 const puOvDaysW = n => `${puNum(n)} ${plural(+n || 0, "день", "дня", "дней")}`;
 const puOvWeekend = d => {
@@ -38301,7 +39263,8 @@ const NAV = [{
 const SECTION_OF = {
   foryou: "overview",
   market: "overview",
-  sber: "overview"
+  sber: "overview",
+  events: "overview"
 };
 const DATA_IDS = new Set(["knowledge", "banks", "sources", "pulse"]);
 const PAGES_FN = {
@@ -38317,7 +39280,8 @@ const PAGES_FN = {
   sources: SourcesPage,
   profile: ProfilePage,
   pulse: PulsePage,
-  vsp: VspPage
+  vsp: VspPage,
+  events: EventsPage
 };
 // Номера синхронизированы с порядком в меню; итог берётся из NAV, а не хардкодом
 // Названия разделов для крошки в шапке. Номер берётся из порядка меню (navOrder),
@@ -38336,7 +39300,8 @@ const PAGE_LABELS = {
   sources: "Источники",
   profile: "Профиль",
   pulse: "Пульс",
-  vsp: "Аудит сети ВСП"
+  vsp: "Аудит сети ВСП",
+  events: "Мероприятия"
 };
 // до этой даты в меню показывается заметка о переименовании (пока её не закрыли)
 const RENAMED_UNTIL = "2026-10-15";
@@ -40388,7 +41353,7 @@ const IcBx = {
     d: "M19 12a7 7 0 00-.1-1.2l2-1.5-2-3.4-2.3.9a7 7 0 00-2-1.2L14.2 3h-4.4l-.4 2.6a7 7 0 00-2 1.2l-2.3-.9-2 3.4 2 1.5A7 7 0 005 12c0 .4 0 .8.1 1.2l-2 1.5 2 3.4 2.3-.9a7 7 0 002 1.2l.4 2.6h4.4l.4-2.6a7 7 0 002-1.2l2.3.9 2-3.4-2-1.5c.1-.4.1-.8.1-1.2z"
   }))
 };
-const bxIcon = k => k === "report_shared" || k === "ai_ready" || k === "ai_cut" ? IcBx.report : k === "ticket" || k === "team_ticket" || k === "team_ai_minus" || k === "case_msg" || k === "case_mention" || k === "case_reply" ? IcSay.row : k === "case_added" || k === "case_role" || k === "case_removed" || k === "case_left" || k === "case_owner" ? IcBx.people : IcBx.case;
+const bxIcon = k => k === "report_shared" || k === "ai_ready" || k === "ai_cut" || k === "event_doc" ? IcBx.report : k === "ticket" || k === "team_ticket" || k === "team_ai_minus" || k === "case_msg" || k === "case_mention" || k === "case_reply" ? IcSay.row : k === "case_added" || k === "case_role" || k === "case_removed" || k === "case_left" || k === "case_owner" ? IcBx.people : IcBx.case;
 const bxSnip = it => it && it.ref && it.ref.snippet ? `«${it.ref.snippet}»` : "";
 // «только что · 5 мин · 2 ч · вчера · 3 окт» — свежесть важнее точного времени
 const bxAgo = iso => {
