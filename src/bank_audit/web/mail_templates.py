@@ -938,7 +938,7 @@ def render_brief(d: dict, now=None, name: str = "", private: bool = False) -> di
             lines += ["В AuditLens появились итоги мероприятия от коллег.", ""]
             continue
         who = event_byline(ev)
-        kind = "Журнал" if ev.get("kind") == "journal" else "Отчёт"
+        kind = {"journal": "Журнал", "slides": "Презентация"}.get(ev.get("kind"), "Отчёт")
         pages = int(ev.get("pages") or 0)
         meta = f"{kind} · {pages} {_plural(pages, 'страница', 'страницы', 'страниц')}" if pages else kind
         body += (_rubric("Итоги от коллег")

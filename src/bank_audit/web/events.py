@@ -291,6 +291,13 @@ def read_office(data: bytes, ftype: str) -> dict:
     return {"pages": pages, "text": texts, "links": [], "title": title, "images": []}
 
 
+def guess_kind(filename: str, title: str, ftype: str) -> str:
+    """Как назвать документ в интерфейсе: презентация, журнал (если так назван сам файл) или отчёт."""
+    if ftype == "pptx":
+        return "slides"
+    return "journal" if "журнал" in f"{filename} {title}".lower() else "report"
+
+
 def read_file(data: bytes, filename: str = "", images: bool = True) -> dict:
     ft = file_type(data, filename)
     info = read_pdf(data, images) if ft == "pdf" else read_office(data, ft)
@@ -831,7 +838,7 @@ def stage_file(username: str, token: str, data: bytes, filename: str) -> dict:
         _STAGED.pop(k, None)
     info = read_file(data, filename, images=False)
     name = re.split(r"[\\/]", filename or "document.pdf")[-1][:160]
-    _STAGED[(username, token)] = {"at": now, "data": data, "name": name}
+    _STAGED[(username, token)] = {"at": now, "data": data, "name": name, "ftype": info["ftype"]}
     first = info["text"][0] if info["text"] else ""
     return {"token": token, "filename": name, "size": len(data), "pages": info["pages"], "ftype": info["ftype"],
             "links": len(info["links"]),
@@ -1071,6 +1078,9 @@ def put_part(username: str, upload: str, i: int, of: int, chunk: bytes) -> bytes
     if len(chunk) > PART_MAX:
         raise DocError("Часть файла слишком большая.")
     key = (username, upload)
+    if key not in _PARTS:
+        for k in [k for k in _PARTS if k[0] == username]:      # память не копит брошенные загрузки
+            _PARTS.pop(k, None)
     st = _PARTS.setdefault(key, {"at": now, "of": of, "parts": {}})
     if st["of"] != of:
         _PARTS.pop(key, None)
@@ -1295,7 +1305,8 @@ def search_docs(query: str = "", limit: int = 5) -> list[dict]:
         if words and not hits and not any(w in head for w in words):
             continue
         hits.sort(key=lambda x: -x[0])
-        out.append({"doc_id": d["doc_id"], "title": d["title"], "kind": "журнал" if d["kind"] == "journal" else "отчёт",
+        out.append({"doc_id": d["doc_id"], "title": d["title"],
+                    "kind": {"journal": "журнал", "slides": "презентация"}.get(d["kind"], "отчёт"),
                     "authors": [p["name"] for p in ppl.get(d["event_id"], [])
                                 if p["role"] == "author" and p["doc_id"] == d["doc_id"]],
                     "event": ev["title"], "event_date": ev["starts_on"].isoformat(), "organizer": ev["organizer"] or "",

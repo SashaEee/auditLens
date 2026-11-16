@@ -260,3 +260,17 @@ def test_assistant_tool_is_declared():
     from bank_audit.ai import agent_tools as T
     spec = next(s for s in T.TOOLS if s.name == "event_reports")
     assert "рассказ коллег" in spec.description and spec.fn is T.tool_event_reports
+
+
+def test_doc_kind_and_single_upload():
+    from bank_audit.web import events as E
+    assert E.guess_kind("Итоги_форума_журнал.pdf", "", "pdf") == "journal"
+    assert E.guess_kind("отчёт.pdf", "Итоги форума", "pdf") == "report" and E.guess_kind("x.docx", "", "docx") == "report"
+    assert E.guess_kind("слайды.pptx", "Журнал", "pptx") == "slides"
+    # новая загрузка того же человека сбрасывает его брошенную: память не копит части
+    E._PARTS.clear()
+    E.put_part("u", "firstupload1", 0, 3, b"a")
+    E.put_part("v", "otheruser001", 0, 2, b"x")
+    E.put_part("u", "secondupload", 0, 2, b"b")
+    assert set(E._PARTS) == {("v", "otheruser001"), ("u", "secondupload")}
+    E._PARTS.clear()

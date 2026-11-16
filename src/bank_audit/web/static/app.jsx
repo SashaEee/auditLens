@@ -2909,7 +2909,7 @@ const evWho=(authors)=>{const n=(authors||[]).map(a=>a.name).filter(Boolean);
   return !n.length?"":n.length===1?n[0]:n.length===2?`${n[0]} и ${n[1]}`:`${n[0]} и ещё ${n.length===3?"двое":n.length-1}`;};
 const evVerb=(authors)=>(authors||[]).length>1?"делятся итогами":"делится итогами";
 const evPages=n=>`${n} ${plural(n,"страница","страницы","страниц")}`;
-const evKind=d=>d&&d.kind==="report"?"Отчёт":"Журнал";
+const evKind=d=>d&&d.kind==="report"?"Отчёт":d&&d.kind==="slides"?"Презентация":"Журнал";
 const evDocUrl=(id,p)=>`#events?doc=${id}${p&&p>1?`&p=${p}`:""}`;
 const evTrk=(action,payload)=>trkEvent({kind:"ui",page:"events",payload:{action,...(payload||{})}});
 const EvIc={

@@ -1590,6 +1590,7 @@ async def events_doc_new(body: EventDocNew, user: CurrentUser = Depends(get_curr
         r = await asyncio.to_thread(
             events.add_doc, data=st["data"], filename=st["name"], event_id=event_id,
             authors=events.known_users([user.username, *body.authors]), created_by=user.username,
+            kind=events.guess_kind(st["name"], body.title, st.get("ftype") or "pdf"),
             title=body.title, annotation=body.annotation, highlights=body.highlights,
             front_days=events.FRONT_DAYS if front else 0)
     except events.DocError as e:

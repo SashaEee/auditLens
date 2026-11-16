@@ -1,4 +1,4 @@
-// Собрано из app.jsx (sha256 92f577d0833564b4af8b3c856c51e4ed5673dcb91d16faf9f842e0c117faf2eb): scripts/build_frontend.js. Правьте .jsx, не этот файл.
+// Собрано из app.jsx (sha256 923f2fcceb230e865d389bea3249ddd2c9f7c36d40db738ce3c0ead9909a6e89): scripts/build_frontend.js. Правьте .jsx, не этот файл.
 function _extends() { return _extends = Object.assign ? Object.assign.bind() : function (n) { for (var e = 1; e < arguments.length; e++) { var t = arguments[e]; for (var r in t) ({}).hasOwnProperty.call(t, r) && (n[r] = t[r]); } return n; }, _extends.apply(null, arguments); }
 /* global React, ReactDOM */
 const {
@@ -5990,7 +5990,7 @@ const evWho = authors => {
 };
 const evVerb = authors => (authors || []).length > 1 ? "делятся итогами" : "делится итогами";
 const evPages = n => `${n} ${plural(n, "страница", "страницы", "страниц")}`;
-const evKind = d => d && d.kind === "report" ? "Отчёт" : "Журнал";
+const evKind = d => d && d.kind === "report" ? "Отчёт" : d && d.kind === "slides" ? "Презентация" : "Журнал";
 const evDocUrl = (id, p) => `#events?doc=${id}${p && p > 1 ? `&p=${p}` : ""}`;
 const evTrk = (action, payload) => trkEvent({
   kind: "ui",
