@@ -2998,15 +2998,18 @@ function EvRow({e,today,past}){
 }
 
 // Карточка итогов: обложка, кто делится, о чём, действия
-function EvJournal({d}){
+function EvJournal({d,onEdit,onChanged}){
   const e=d.event||{}, open=evDocUrl(d.id), names=(d.authors||[]).map(a=>a.name).filter(Boolean);
   const caseItem={kind:"news",url:location.origin+location.pathname+open,title:d.title,
     meta:{source:"events",domain:"AuditLens · итоги от коллег",ts:d.published_at,summary:d.annotation||"",group:"events"}};
-  return <article className="surface ev-j">
+  const restore=()=>evReq("PUT",`/api/events/doc/${d.id}`,JSON.stringify({published:true}))
+    .then(()=>{ evTrk("event_doc_restore",{doc:d.id}); onChanged&&onChanged(); }).catch(()=>{});
+  return <article className={"surface ev-j"+(d.withdrawn?" off":"")}>
     <a className="ev-cover" href={open} aria-label={`Читать: ${d.title}`}>
       <img src={`/api/events/doc/${d.id}/page/1?v=${d.v}`} alt="" loading="lazy"/><span className="pg">{d.pages} стр.</span></a>
     <div>
       <div className="ev-j-eb"><span className="ev-tag reg">{evKind(d)}</span>
+        {d.withdrawn&&<span className="ev-tag warn" data-tip="Коллеги этот документ не видят. Видят только авторы — чтобы вернуть.">Снято с публикации</span>}
         {e.title&&<span>{e.title}</span>}{e.starts_on&&<><i>·</i><span>{evDate(e)} {evSpan(e).y}</span></>}
         {e.place&&<><i>·</i><span>{e.place}</span></>}</div>
       <h3 className="ev-j-t"><a href={open}>{d.title}</a></h3>
@@ -3019,7 +3022,10 @@ function EvJournal({d}){
         <a className="btn btn-primary" href={open}>Читать {evKind(d).toLowerCase()}</a>
         <a className="btn btn-ghost" href={`/api/events/doc/${d.id}/file`} download={d.filename}
            onClick={()=>evTrk("event_doc_download",{doc:d.id,from:"card"})}><EvIc.down/>Скачать PDF</a>
-        <CaseAddBtn variant="ghost" item={caseItem} src="event_doc"/>
+        {!d.withdrawn&&<CaseAddBtn variant="ghost" item={caseItem} src="event_doc"/>}
+        {d.can_edit&&d.withdrawn&&<button type="button" className="btn btn-ghost" onClick={restore}>Вернуть в публикацию</button>}
+        {d.can_edit&&<button type="button" className="btn btn-ghost" onClick={()=>onEdit&&onEdit(d)}
+          data-tip="Поправить текст, заменить файл или снять с публикации — доступно авторам">Править</button>}
       </div>
     </div>
   </article>;
@@ -3129,10 +3135,79 @@ function EvReader({docId,startPage,onClose}){
     </div>, document.body);
 }
 
+// Правка итогов автором: текст карточки, замена файла (ссылка остаётся прежней), снятие с публикации.
+// Файл уходит частями по 600 КБ: прокси перед сервисом не пропускает тело запроса больше мегабайта.
+const EV_PART=600*1024;
+const evReq=async(method,url,body,headers)=>{
+  const r=await fetch(url,{method,headers:headers||{"Content-Type":"application/json"},body});
+  let j=null; try{ j=await r.json(); }catch{}
+  if(!r.ok)throw new Error((j&&typeof j.detail==="string"&&j.detail)
+    ||(r.status===413?"Файл слишком большой для загрузки.":r.status===403?"Править могут только авторы."
+      :`Не получилось (${r.status}). Попробуйте ещё раз.`));
+  return j; };
+function EvEdit({d,onClose,onSaved}){
+  const[title,setTitle]=useState(d.title||"");
+  const[ann,setAnn]=useState(d.annotation||"");
+  const[hl,setHl]=useState((d.highlights||[]).join("\n"));
+  const[busy,setBusy]=useState(false);
+  const[err,setErr]=useState(null);
+  const[up,setUp]=useState(null);                 // идёт замена файла: {name,pct}
+  const[file,setFile]=useState({name:d.filename,pages:d.pages});
+  const inp=useRef(null);
+  const save=async(close)=>{ setBusy(true); setErr(null);
+    try{ await evReq("PUT",`/api/events/doc/${d.id}`,JSON.stringify({title,annotation:ann,highlights:hl.split("\n")}));
+      evTrk("event_doc_edit",{doc:d.id}); onSaved(); close(); }
+    catch(e){ setErr(String(e&&e.message||e)); } finally{ setBusy(false); } };
+  const pick=async(e)=>{ const f=e.target.files&&e.target.files[0]; e.target.value=""; if(!f)return;
+    if(!/\.pdf$/i.test(f.name)&&f.type!=="application/pdf"){ setErr("Нужен файл PDF. Word и PowerPoint сохраните в PDF."); return; }
+    if(f.size>20*1024*1024){ setErr("Файл больше 20 МБ."); return; }
+    setErr(null);
+    const n=Math.max(1,Math.ceil(f.size/EV_PART)), key=Math.random().toString(36).slice(2,12)+Date.now().toString(36);
+    setUp({name:f.name,pct:0});
+    try{ let last=null;
+      for(let i=0;i<n;i++){
+        last=await evReq("POST",`/api/events/doc/${d.id}/file?up=${key}&i=${i}&of=${n}`,f.slice(i*EV_PART,(i+1)*EV_PART),
+          {"Content-Type":"application/octet-stream","X-Filename":encodeURIComponent(f.name)});
+        setUp({name:f.name,pct:Math.round((i+1)/n*100)}); }
+      if(last&&last.doc){ setFile({name:last.doc.filename,pages:last.doc.pages});
+        evTrk("event_doc_file",{doc:d.id,pages:last.doc.pages}); onSaved(); }
+    }catch(er){ setErr(String(er&&er.message||er)); } finally{ setUp(null); } };
+  const withdraw=async(close)=>{
+    if(!window.confirm("Снять итоги с публикации?\n\nКоллеги перестанут их видеть, ссылки на них перестанут открываться. Вернуть можно в любой момент: вы и соавторы по-прежнему увидите их в «Итогах»."))return;
+    setBusy(true); setErr(null);
+    try{ await evReq("PUT",`/api/events/doc/${d.id}`,JSON.stringify({published:false}));
+      evTrk("event_doc_withdraw",{doc:d.id}); onSaved(); close(); }
+    catch(e){ setErr(String(e&&e.message||e)); } finally{ setBusy(false); } };
+  return <RvModal onClose={onClose} title="Править итоги" sub="Изменения увидят все сразу. Ссылка на документ остаётся прежней.">
+    {close=><div className="ev-form">
+      <label className="ev-f"><span className="ev-lbl">Название</span>
+        <input className="ev-inp" value={title} maxLength={300} onChange={e=>setTitle(e.target.value)}/></label>
+      <label className="ev-f"><span className="ev-lbl">О чём итоги<small>два-три предложения — для карточки и письма</small></span>
+        <textarea className="ev-ta" value={ann} maxLength={1200} rows={4} onChange={e=>setAnn(e.target.value)}/></label>
+      <label className="ev-f"><span className="ev-lbl">Главное<small>по пункту на строку, до шести</small></span>
+        <textarea className="ev-ta ev-ta-s" value={hl} rows={4} onChange={e=>setHl(e.target.value)}/></label>
+      <div className="ev-f"><span className="ev-lbl">Файл</span>
+        <div className="ev-file"><div className="ev-file-n"><b>{up?up.name:file.name}</b>
+            <span role="status">{up?`Загружаю… ${up.pct}%${up.pct>=100?" · разбираю страницы":""}`:evPages(file.pages)}</span></div>
+          <button type="button" className="btn btn-ghost btn-sm" disabled={!!up||busy} onClick={()=>inp.current&&inp.current.click()}>Заменить файл</button>
+          <input ref={inp} type="file" accept="application/pdf,.pdf" hidden onChange={pick}/></div>
+        <div className="ev-hint">PDF до 20 МБ. Новый файл заменит прежний сразу; ссылка, авторы и место на главной сохранятся.</div></div>
+      {err&&<div className="ev-err" role="alert">{err}</div>}
+      <div className="ev-form-b">
+        {!d.withdrawn&&<button type="button" className="btn btn-ghost ev-danger" disabled={busy||!!up} onClick={()=>withdraw(close)}>Снять с публикации</button>}
+        <span className="ev-form-sp"/>
+        <button type="button" className="btn btn-ghost" onClick={close}>Отмена</button>
+        <button type="button" className="btn btn-primary" disabled={busy||!!up||!title.trim()} onClick={()=>save(close)}>Сохранить</button>
+      </div>
+    </div>}
+  </RvModal>;
+}
+
 function EventsPage({params}){
   const[data,setData]=useState(null);
   const[err,setErr]=useState(null);
   const[all,setAll]=useState(false);
+  const[edit,setEdit]=useState(null);          // итоги, которые правит автор
   // раздел остаётся смонтированным, когда скрыт (params приходит пустым) — помним последний адрес
   const last=useRef({}); if(params)last.current=params; const prm=last.current||{};
   const docId=/^\d+$/.test(prm.doc||"")?+prm.doc:null;
@@ -3160,7 +3235,7 @@ function EventsPage({params}){
     <div className="ev-bar">
       <div className="ptabs" role="tablist" aria-label="Мероприятия">
         <a role="tab" aria-selected={tab==="announce"} className={"ptab"+(tab==="announce"?" on":"")} href="#events">Анонсы <span className="ptab-n">{topical.length}</span></a>
-        <a role="tab" aria-selected={tab==="results"} className={"ptab"+(tab==="results"?" on":"")} href="#events?tab=results">Итоги <span className="ptab-n">{docs.length}</span></a>
+        <a role="tab" aria-selected={tab==="results"} className={"ptab"+(tab==="results"?" on":"")} href="#events?tab=results">Итоги <span className="ptab-n">{docs.filter(d=>!d.withdrawn).length}</span></a>
       </div>
       {tab==="announce"&&up.length>topical.length&&<div className="seg" role="group" aria-label="Какие мероприятия показать">
         <button type="button" className={"seg-btn"+(!all?" on":"")} aria-pressed={!all} onClick={()=>setAll(false)}>По теме аудита · {topical.length}</button>
@@ -3200,7 +3275,7 @@ function EventsPage({params}){
     :<>
       <section className="ev-sec">
         <div className="ev-sec-h"><h2 className="eyebrow">Итоги от коллег</h2><span className="who">журналы и отчёты тех, кто был на мероприятии</span></div>
-        {docs.length?docs.map(d=><EvJournal key={d.id} d={d}/>)
+        {docs.length?docs.map(d=><EvJournal key={d.id+":"+d.v} d={d} onEdit={setEdit} onChanged={load}/>)
           :<EmptyState title="Итогов пока нет" text="Здесь появятся журналы и отчёты коллег о мероприятиях, на которых они были."/>}
       </section>
       {past.length>0&&<section className="ev-sec ev-past">
@@ -3209,6 +3284,7 @@ function EventsPage({params}){
       </section>}
     </>}
     {docId&&<OverlayBoundary name="event-doc" onClose={closeDoc}><EvReader docId={docId} startPage={+prm.p||1} onClose={closeDoc}/></OverlayBoundary>}
+    {edit&&<OverlayBoundary name="event-edit" onClose={()=>setEdit(null)}><EvEdit key={edit.id} d={edit} onClose={()=>setEdit(null)} onSaved={load}/></OverlayBoundary>}
   </div>;
 }
 

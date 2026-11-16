@@ -145,3 +145,24 @@ def test_notice_kind():
     assert notices.KIND_GROUP["event_doc"] == "events" and "events" in notices.GROUPS
     assert "event_doc" in notices.NO_MAIL          # письмом идёт только блоком в «Выпуске дня»
     assert notices.title_of("event_doc", {"title": "Итоги форума"}) == "Итоги от коллег: «Итоги форума»"
+
+
+def test_file_arrives_in_parts():
+    """Файл итогов приходит частями (прокси не пропускает тело больше мегабайта) и собирается по порядку."""
+    import pytest
+
+    from bank_audit.web import events as E
+    E._PARTS.clear()
+    assert E.put_part("u", "abc12345xyz", 0, 3, b"aa") is None
+    assert E.put_part("u", "abc12345xyz", 2, 3, b"cc") is None
+    assert E.put_part("u", "abc12345xyz", 1, 3, b"bb") == b"aabbcc"
+    assert not E._PARTS                                   # собранное в памяти не остаётся
+    # одна и та же метка у разных людей — разные загрузки
+    assert E.put_part("a", "samekey12", 0, 2, b"1") is None and E.put_part("b", "samekey12", 1, 2, b"2") is None
+    E._PARTS.clear()
+    for bad in (("u", "bad key!", 0, 1, b"x"), ("u", "abc12345xyz", 3, 3, b"x"),
+                ("u", "abc12345xyz", 0, 1, b"x" * (E.PART_MAX + 1))):
+        with pytest.raises(E.DocError):
+            E.put_part(*bad)
+    with pytest.raises(E.DocError):                       # не PDF — понятный отказ, а не сбой разбора
+        E.read_pdf(b"hello world")

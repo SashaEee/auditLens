@@ -4779,6 +4779,29 @@ a.ev-cover:hover{transform:translateY(-2px)}
 .ev-main-list li::before{content:"";position:absolute;left:0;top:.62em;width:5px;height:5px;border-radius:50%;background:var(--ink-4)}
 .ev-acts{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:18px}
 .ev-acts .btn.ca-gh{height:34px;font-size:13px;padding:0 14px}
+.evp .surface.ev-j.off{background:var(--paper-2);box-shadow:none}
+.ev-j.off .ev-cover{opacity:.6}
+.ev-tag.warn{border-color:transparent;background:color-mix(in oklab,var(--warn),transparent 86%);color:var(--warn-ink)}
+/* правка итогов автором */
+.ev-form{display:flex;flex-direction:column;gap:14px}
+.ev-f{display:block}
+.ev-lbl{display:flex;align-items:baseline;gap:8px;margin:0 0 5px;font-size:13px;font-weight:600;color:var(--ink)}
+.ev-lbl small{font-size:12px;font-weight:400;color:var(--ink-3)}
+.ev-inp,.ev-ta{display:block;width:100%;border:1px solid var(--hair-2);border-radius:8px;background:var(--surface);padding:8px 11px;font-size:14px;line-height:1.5;color:var(--ink)}
+.ev-inp{height:36px;padding:0 11px}
+.ev-ta{min-height:96px;resize:vertical;font-family:'Source Serif 4',Georgia,serif;font-size:15px}
+.ev-ta-s{font-family:inherit;font-size:13.5px}
+.ev-inp:focus,.ev-ta:focus{outline:none;border-color:var(--select);box-shadow:0 0 0 3px color-mix(in oklab,var(--select),transparent 80%)}
+.ev-file{display:flex;align-items:center;gap:14px;padding:10px 12px;border:1px solid var(--hair-2);border-radius:10px;background:var(--paper-2)}
+.ev-file-n{flex:1;min-width:0}
+.ev-file b{display:block;font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ev-file span{font-size:12px;color:var(--ink-3);font-variant-numeric:tabular-nums}
+.ev-form .ev-hint{margin-top:6px}
+.ev-err{padding:8px 11px;border-radius:8px;background:var(--accent-soft);color:var(--accent-ink);font-size:13px;line-height:1.45}
+.ev-form-b{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:4px}
+.ev-form-sp{flex:1}
+.btn.ev-danger{color:var(--accent-ink)}
+.btn.ev-danger:hover{border-color:color-mix(in oklab,var(--accent),transparent 50%);background:var(--accent-soft)}
 /* прошедшие без итогов */
 .ev-past .ev-row{grid-template-columns:96px minmax(0,1fr) auto;padding:11px 18px}
 .ev-past .ev-t{font-size:14px;font-weight:500}
@@ -4793,6 +4816,8 @@ a.ev-cover:hover{transform:translateY(-2px)}
   .ev-main-list{grid-template-columns:1fr}
   .ev-j-t{font-size:21px}
   .ev-acts .btn{flex:1 1 auto;justify-content:center}
+  .ev-form-b .btn{flex:1 1 auto;justify-content:center}.ev-form-sp{display:none}
+  .ev-file{flex-wrap:wrap}
   .ev-past .ev-row{grid-template-columns:1fr}
   .evp .surface.ev-list,.evp .surface.ev-card{padding:0 !important}
   .evp .surface.ev-card{padding:16px !important}

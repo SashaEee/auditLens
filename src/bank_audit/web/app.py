@@ -1486,18 +1486,80 @@ def overview_events():
 
 
 @app.get("/api/events")
-def events_listing():
+def events_listing(user: CurrentUser = Depends(get_current_user)):
     from . import events
-    return _events_guard(events.listing, {"upcoming": [], "past": [], "docs": [], "sites": []})
+    return _events_guard(lambda: events.listing(user.username, telemetry.is_admin(user.username)),
+                         {"upcoming": [], "past": [], "docs": [], "sites": []})
 
 
 @app.get("/api/events/doc/{doc_id}")
 def events_doc(doc_id: int, user: CurrentUser = Depends(get_current_user)):
     from . import events
-    d = events.doc_meta(doc_id, telemetry.is_admin(user.username))
+    d = events.doc_meta(doc_id, telemetry.is_admin(user.username), user.username)
     if not d:
         raise HTTPException(404, "документ не найден")
     return d
+
+
+class EventDocEdit(BaseModel):
+    title: Optional[str] = None
+    annotation: Optional[str] = None
+    highlights: Optional[list[str]] = None
+    published: Optional[bool] = None       # false — снять с публикации, true — вернуть
+
+
+def _events_editor(doc_id: int, user: CurrentUser) -> bool:
+    """Править итоги могут их авторы и владелец сервиса; остальным — 403."""
+    from . import events
+    admin = telemetry.is_admin(user.username)
+    if not events.can_edit(doc_id, user.username, admin):
+        raise HTTPException(403, "править могут только авторы")
+    return admin
+
+
+@app.put("/api/events/doc/{doc_id}")
+def events_doc_edit(doc_id: int, body: EventDocEdit, user: CurrentUser = Depends(get_current_user)):
+    """Автор правит название, «о чём итоги» и «главное», снимает с публикации или возвращает."""
+    from . import events
+    admin = _events_editor(doc_id, user)
+    try:
+        events.update_doc(doc_id, title=body.title, annotation=body.annotation, highlights=body.highlights)
+        if body.published is not None:
+            events.set_status(doc_id, body.published)
+    except events.DocError as e:
+        raise HTTPException(400, str(e))
+    try:
+        userdata.log_event(user.username, "event_doc_edit",
+                           {"doc_id": doc_id, "published": body.published,
+                            "fields": [k for k in ("title", "annotation", "highlights") if getattr(body, k) is not None]})
+    except Exception:  # noqa: BLE001 — журнал не мешает правке
+        pass
+    return events.doc_meta(doc_id, admin, user.username)
+
+
+@app.post("/api/events/doc/{doc_id}/file")
+async def events_doc_replace(doc_id: int, request: Request, up: str, i: int, of: int,
+                             user: CurrentUser = Depends(get_current_user)):
+    """Заменить файл итогов. Файл приходит частями (прокси не пропускает тело больше мегабайта):
+    up — метка загрузки, i из of — номер части. С последней частью файл разбирается и подменяет прежний."""
+    from urllib.parse import unquote
+    from . import events
+    admin = _events_editor(doc_id, user)
+    chunk = await request.body()
+    try:
+        whole = events.put_part(user.username, up, i, of, chunk)
+        if whole is None:
+            return {"ok": True, "got": i + 1, "of": of}
+        name = unquote(request.headers.get("x-filename", "")) or "document.pdf"
+        r = await asyncio.to_thread(events.replace_file, doc_id, whole, name)
+    except events.DocError as e:
+        raise HTTPException(400, str(e))
+    try:
+        userdata.log_event(user.username, "event_doc_edit", {"doc_id": doc_id, "file": True, "pages": r["pages"]})
+    except Exception:  # noqa: BLE001
+        pass
+    log.info("[events] файл документа %s заменён: %s стр.", doc_id, r["pages"])
+    return {"ok": True, "done": True, "doc": events.doc_meta(doc_id, admin, user.username)}
 
 
 @app.get("/api/events/doc/{doc_id}/page/{n}")
@@ -1506,6 +1568,8 @@ def events_doc_page(doc_id: int, n: int, t: int = 0, user: CurrentUser = Depends
     поэтому браузер хранит её долго: при замене файла адрес сменится."""
     from . import events
     b = events.doc_page(doc_id, n, bool(t), telemetry.is_admin(user.username))
+    if not b and events.can_edit(doc_id, user.username):       # снятое с публикации видит автор
+        b = events.doc_page(doc_id, n, bool(t), True)
     if not b:
         raise HTTPException(404, "страница не найдена")
     return Response(content=b, media_type="image/jpeg", headers={
@@ -1517,7 +1581,7 @@ def events_doc_file(doc_id: int, user: CurrentUser = Depends(get_current_user)):
     """Скачать исходный PDF."""
     from urllib.parse import quote as _quote
     from . import events
-    f = events.doc_file(doc_id, telemetry.is_admin(user.username))
+    f = events.doc_file(doc_id, telemetry.is_admin(user.username) or events.can_edit(doc_id, user.username))
     if not f:
         raise HTTPException(404, "документ не найден")
     try:

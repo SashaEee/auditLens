@@ -315,6 +315,105 @@ def add_doc(*, data: bytes, filename: str, event_id: int, authors: list[str], cr
     return {"doc_id": doc_id, "pages": info["pages"], "links": len(info["links"])}
 
 
+# ── правка итогов: авторы и владелец сервиса ────────────────────────────────
+def can_edit(doc_id: int, username: str, admin: bool = False) -> bool:
+    """Править могут авторы (все, кто указан у документа), тот, кто его загрузил, и владелец сервиса."""
+    if admin:
+        return bool(_one("SELECT 1 AS x FROM industry_event_doc WHERE doc_id = :d", {"d": doc_id}))
+    return bool(_one("""SELECT 1 AS x FROM industry_event_doc d
+                         WHERE d.doc_id = :d AND (d.created_by = :u OR EXISTS (
+                               SELECT 1 FROM industry_event_person p
+                                WHERE p.doc_id = d.doc_id AND p.username = :u AND p.role = 'author'))""",
+                     {"d": doc_id, "u": username}))
+
+
+def update_doc(doc_id: int, *, title: str | None = None, annotation: str | None = None,
+               highlights: list[str] | None = None) -> None:
+    """Название, «о чём итоги», «главное». None — поле не трогаем."""
+    sets, p = [], {"d": doc_id}
+    if title is not None:
+        if not title.strip():
+            raise DocError("Название не может быть пустым.")
+        sets.append("title = :t")
+        p["t"] = title.strip()[:300]
+    if annotation is not None:
+        sets.append("annotation = :a")
+        p["a"] = annotation.strip()[:1200] or None
+    if highlights is not None:
+        sets.append("highlights = CAST(:h AS jsonb)")
+        p["h"] = json.dumps([x.strip()[:240] for x in highlights if x and x.strip()][:6], ensure_ascii=False)
+    if not sets:
+        return
+    with db.session() as s:
+        s.execute(text(f"UPDATE industry_event_doc SET {', '.join(sets)} WHERE doc_id = :d"), p)
+
+
+def replace_file(doc_id: int, data: bytes, filename: str) -> dict:
+    """Заменить файл: адрес документа, авторы и срок показа остаются прежними,
+    страницы, текст и ссылки берутся из нового файла."""
+    info = read_pdf(data)
+    sha = hashlib.sha256(data).hexdigest()
+    name = re.split(r"[\\/]", filename or "document.pdf")[-1][:160]
+    with db.session() as s:
+        if not s.execute(text("SELECT 1 FROM industry_event_doc WHERE doc_id = :d FOR UPDATE"), {"d": doc_id}).scalar():
+            raise DocError("Документ не найден.")
+        s.execute(text("""UPDATE industry_event_doc SET filename = :f, size = :sz, sha256 = :sha, pages = :p,
+                                 sections = CAST(:sec AS jsonb), links = CAST(:l AS jsonb),
+                                 page_text = CAST(:pt AS jsonb), data = :data
+                           WHERE doc_id = :d"""),
+                  {"d": doc_id, "f": name, "sz": len(data), "sha": sha, "p": info["pages"],
+                   "sec": json.dumps(_sections(info["text"]), ensure_ascii=False),
+                   "l": json.dumps(info["links"], ensure_ascii=False),
+                   "pt": json.dumps(info["text"], ensure_ascii=False), "data": data})
+        s.execute(text("DELETE FROM industry_event_doc_page WHERE doc_id = :d"), {"d": doc_id})
+        for im in info["images"]:
+            s.execute(text("""INSERT INTO industry_event_doc_page (doc_id, n, w, h, img, thumb)
+                               VALUES (:d, :n, :w, :h, :img, :th)"""),
+                      {"d": doc_id, "n": im["n"], "w": im["w"], "h": im["h"], "img": im["img"], "th": im["thumb"]})
+    return {"doc_id": doc_id, "pages": info["pages"], "links": len(info["links"])}
+
+
+def set_status(doc_id: int, published: bool) -> None:
+    """Снять с публикации или вернуть. Снятое видят только авторы и владелец сервиса."""
+    with db.session() as s:
+        s.execute(text("""UPDATE industry_event_doc
+                             SET status = :st, published_at = COALESCE(published_at, now())
+                           WHERE doc_id = :d"""),
+                  {"d": doc_id, "st": "published" if published else "withdrawn"})
+
+
+# Файл приходит частями: прокси перед сервисом не пропускает тело больше мегабайта.
+# Части лежат в памяти процесса (сервис — один процесс) не дольше десяти минут.
+_PARTS: dict[tuple[str, str], dict] = {}
+PART_MAX = 800 * 1024
+
+
+def put_part(username: str, upload: str, i: int, of: int, chunk: bytes) -> bytes | None:
+    """Принять часть файла. Возвращает весь файл, когда пришла последняя часть."""
+    import time
+    now = time.monotonic()
+    for k in [k for k, v in _PARTS.items() if now - v["at"] > 600]:
+        _PARTS.pop(k, None)
+    if not re.fullmatch(r"[0-9a-z]{8,40}", upload or "") or not 1 <= of <= 60 or not 0 <= i < of:
+        raise DocError("Загрузка прервалась. Выберите файл ещё раз.")
+    if len(chunk) > PART_MAX:
+        raise DocError("Часть файла слишком большая.")
+    key = (username, upload)
+    st = _PARTS.setdefault(key, {"at": now, "of": of, "parts": {}})
+    if st["of"] != of:
+        _PARTS.pop(key, None)
+        raise DocError("Загрузка прервалась. Выберите файл ещё раз.")
+    st["parts"][i] = chunk
+    st["at"] = now
+    if sum(len(c) for c in st["parts"].values()) > MAX_PDF:
+        _PARTS.pop(key, None)
+        raise DocError("Файл больше 20 МБ.")
+    if len(st["parts"]) < of:
+        return None
+    _PARTS.pop(key, None)
+    return b"".join(st["parts"][n] for n in range(of))
+
+
 # ── выдача ──────────────────────────────────────────────────────────────────
 def _people(event_ids: list[int]) -> dict[int, list[dict]]:
     if not event_ids:
@@ -355,17 +454,31 @@ _DOC_COLS = """d.doc_id, d.event_id, d.kind, d.title, d.annotation, d.highlights
                d.sha256, d.published_at, d.front_until"""
 
 
-def listing() -> dict:
-    """Всё для страницы «Мероприятия»: анонсы, итоги от коллег, недавно прошедшие, состояние сайтов."""
+def listing(username: str = "", admin: bool = False) -> dict:
+    """Всё для страницы «Мероприятия»: анонсы, итоги от коллег, недавно прошедшие, состояние сайтов.
+    Снятые с публикации итоги видят только их авторы и владелец сервиса — чтобы вернуть."""
     day = today_msk()
     evs = _rows(_EV_SQL + " AND e.ends_on >= :d ORDER BY e.starts_on, e.ends_on, e.event_id",
                 {"d": day - timedelta(days=PAST_DAYS)})
-    docs = _rows(f"""SELECT {_DOC_COLS} FROM industry_event_doc d
-                      WHERE d.status = 'published' ORDER BY d.published_at DESC""")
+    docs = _rows(f"""SELECT {_DOC_COLS}, d.status, d.created_by FROM industry_event_doc d
+                      WHERE d.status IN ('published', 'withdrawn') ORDER BY d.published_at DESC""")
     ev_ids = list({d["event_id"] for d in docs})
     with_doc = {r["event_id"]: r for r in (_rows(_EV_SQL + " AND e.event_id = ANY(:ids)", {"ids": ev_ids})
                                            if ev_ids else [])}
     ppl = _people(ev_ids)
+    out_docs = []
+    for d in docs:
+        if d["event_id"] not in with_doc:
+            continue
+        people = ppl.get(d["event_id"], [])
+        mine = admin or d["created_by"] == username or any(
+            p["username"] == username and p["role"] == "author" and p["doc_id"] == d["doc_id"] for p in people)
+        if d["status"] != "published" and not mine:
+            continue
+        out_docs.append({**_doc(d, people), "event": _ev(with_doc[d["event_id"]]), "can_edit": mine,
+                         "withdrawn": d["status"] != "published"})
+    # событие со снятыми итогами для остальных — обычное «прошло недавно»
+    with_pub = {d["event_id"] for d in docs if d["status"] == "published"}
     st = _setting("events_collect")
     sites = []
     for s in src.SITES:
@@ -374,11 +487,9 @@ def listing() -> dict:
                       "error": bool(x.get("error")), "tried_at": x.get("tried_at")})
     return {"today": day.isoformat(),
             "upcoming": [_ev(e) for e in evs if e["ends_on"] >= day],
-            "past": [_ev(e) for e in reversed(evs) if e["ends_on"] < day and e["event_id"] not in with_doc
+            "past": [_ev(e) for e in reversed(evs) if e["ends_on"] < day and e["event_id"] not in with_pub
                      and e["topical"]][:40],
-            "docs": [{**_doc(d, ppl.get(d["event_id"], [])), "event": _ev(with_doc[d["event_id"]])}
-                     for d in docs if d["event_id"] in with_doc],
-            "sites": sites, "collected_at": st.get("at")}
+            "docs": out_docs, "sites": sites, "collected_at": st.get("at")}
 
 
 def front() -> dict:
@@ -408,15 +519,19 @@ def front() -> dict:
                      for d in docs if d["event_id"] in evs]}
 
 
-def doc_meta(doc_id: int, admin: bool = False) -> dict | None:
+def doc_meta(doc_id: int, admin: bool = False, username: str = "") -> dict | None:
     r = _one(f"""SELECT {_DOC_COLS}, d.sections, d.links, d.status FROM industry_event_doc d
                   WHERE d.doc_id = :id""", {"id": doc_id})
-    if not r or (r["status"] != "published" and not admin):
+    if not r:
+        return None
+    mine = can_edit(doc_id, username, admin) if (username or admin) else False
+    if r["status"] != "published" and not mine:
         return None
     ev = _one(_EV_SQL + " AND e.event_id = :e", {"e": r["event_id"]})
     sizes = _rows("SELECT n, w, h FROM industry_event_doc_page WHERE doc_id = :id ORDER BY n", {"id": doc_id})
     out = _doc(r, _people([r["event_id"]]).get(r["event_id"], []))
-    out.update(sections=r["sections"] or [], links=r["links"] or [], sizes=sizes, event=_ev(ev) if ev else None)
+    out.update(sections=r["sections"] or [], links=r["links"] or [], sizes=sizes, event=_ev(ev) if ev else None,
+               can_edit=mine, withdrawn=r["status"] != "published")
     return out
 
 
