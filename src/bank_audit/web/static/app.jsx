@@ -3175,7 +3175,7 @@ function EvEdit({d,onClose,onSaved}){
     try{ const last=await evUpload(`/api/events/doc/${d.id}/file`,f,pct=>setUp({name:f.name,pct}));
       if(last&&last.doc){ setFile({name:last.doc.filename,pages:last.doc.pages});
         evTrk("event_doc_file",{doc:d.id,pages:last.doc.pages}); onSaved(); }
-    }catch(er){ setErr(String(er&&er.message||er)); } finally{ setUp(null); } };
+    }catch(er){ setErr(evUpErr(er)); } finally{ setUp(null); } };
   const withdraw=async(close)=>{
     if(!window.confirm("Снять итоги с публикации?\n\nКоллеги перестанут их видеть, ссылки на них перестанут открываться. Вернуть можно в любой момент: вы и соавторы по-прежнему увидите их в «Итогах»."))return;
     setBusy(true); setErr(null);
@@ -3195,7 +3195,8 @@ function EvEdit({d,onClose,onSaved}){
             <span role="status">{up?`Загружаю… ${up.pct}%${up.pct>=100?" · разбираю страницы":""}`:evPages(file.pages)}</span></div>
           <button type="button" className="btn btn-ghost btn-sm" disabled={!!up||busy} onClick={()=>inp.current&&inp.current.click()}>Заменить файл</button>
           <input ref={inp} type="file" accept="application/pdf,.pdf" hidden onChange={pick}/></div>
-        <div className="ev-hint">PDF до 20 МБ. Новый файл заменит прежний сразу; ссылка, авторы и место на главной сохранятся.</div></div>
+        <div className="ev-hint">PDF до 20 МБ. Новый файл заменит прежний сразу; ссылка, авторы и место на главной сохранятся.</div>
+        <EvSigmaNote/></div>
       {err&&<div className="ev-err" role="alert">{err}</div>}
       <div className="ev-form-b">
         {!d.withdrawn&&<button type="button" className="btn btn-ghost ev-danger" disabled={busy||!!up} onClick={()=>withdraw(close)}>Снять с публикации</button>}
@@ -3216,6 +3217,16 @@ const evUpload=async(url,f,onPct)=>{
       {"Content-Type":"application/octet-stream","X-Filename":encodeURIComponent(f.name)});
     onPct&&onPct(Math.round((i+1)/n*100)); }
   return last; };
+// На рабочих устройствах в сети Sigma отправка документов может быть закрыта правилами кибербезопасности:
+// говорим об этом заранее (под полем файла) и в ошибке, если файл не ушёл.
+const EV_SIGMA="В сети Sigma загрузка документов может не работать — так устроены правила кибербезопасности. Тогда добавьте файл с личного устройства, например с телефона.";
+const evUpErr=e=>(e instanceof TypeError)
+  ?"Файл не загрузился. Если вы в сети Sigma, загрузка документов может быть закрыта правилами кибербезопасности — добавьте файл с личного устройства, например с телефона."
+  :String(e&&e.message||e);
+function EvSigmaNote(){
+  return <div className="ev-sigma" role="note"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.2"/></svg>
+    <span>{EV_SIGMA}</span></div>;
+}
 const evPdfBad=f=>!f?"":(!/\.pdf$/i.test(f.name)&&f.type!=="application/pdf")?"Нужен файл PDF. Word и PowerPoint сохраните в PDF."
   :f.size>20*1024*1024?"Файл больше 20 МБ.":"";
 
@@ -3301,7 +3312,7 @@ function EvShare({pick,canFront,meName,onClose,onSaved}){
       const dr=r.draft||{};
       if(dr.annotation){ setAnn(dr.annotation); setHl((dr.highlights||[]).join("\n")); setDrafted(true); }
       evTrk("event_doc_staged",{pages:r.pages,found:!!r.event,draft:!!dr.annotation});
-    }catch(e){ setErr(String(e&&e.message||e)); } finally{ setUp(null); } };
+    }catch(e){ setErr(evUpErr(e)); } finally{ setUp(null); } };
   const publish=async(close)=>{ setBusy(true); setErr(null);
     try{ const r=await evReq("POST","/api/events/doc",JSON.stringify({token:st.token,title,annotation:ann,
         highlights:hl.split("\n"),authors:authors.map(a=>a.username),front:!!(canFront&&front),
@@ -3330,7 +3341,8 @@ function EvShare({pick,canFront,meName,onClose,onSaved}){
                 <button type="button" className="btn btn-ghost btn-sm" onClick={()=>inp.current&&inp.current.click()}>Выбрать файл</button></>}
           </div>}
         <input ref={inp} type="file" accept="application/pdf,.pdf" hidden onChange={e=>{const f=e.target.files&&e.target.files[0];e.target.value="";take(f);}}/>
-        <div className="ev-hint">PDF до 20 МБ — будет читаться прямо в AuditLens, по страницам. Word и PowerPoint сохраните в PDF. Документы с пометкой ограниченного доступа и данными клиентов не загружайте.</div></div>
+        <div className="ev-hint">PDF до 20 МБ — будет читаться прямо в AuditLens, по страницам. Word и PowerPoint сохраните в PDF. Документы с пометкой ограниченного доступа и данными клиентов не загружайте.</div>
+        {!st&&<EvSigmaNote/>}</div>
       {st&&<>
         {/* ② мероприятие */}
         <div className="ev-f"><span className="ev-lbl">Мероприятие{ev&&!isNew&&st.event&&ev.id===st.event.id&&<small>нашли по тексту файла</small>}</span>

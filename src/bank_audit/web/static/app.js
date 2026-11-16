@@ -1,4 +1,4 @@
-// Собрано из app.jsx (sha256 0eec9d4296720855d0a0f8d0c011fd15ff0eafd0b1f4ceec11ed7c7b5b0ba04a): scripts/build_frontend.js. Правьте .jsx, не этот файл.
+// Собрано из app.jsx (sha256 9c34ed6a59fc41a78f06f2838669f3e79e72e8c31856694fb9b1fada23684c78): scripts/build_frontend.js. Правьте .jsx, не этот файл.
 function _extends() { return _extends = Object.assign ? Object.assign.bind() : function (n) { for (var e = 1; e < arguments.length; e++) { var t = arguments[e]; for (var r in t) ({}).hasOwnProperty.call(t, r) && (n[r] = t[r]); } return n; }, _extends.apply(null, arguments); }
 /* global React, ReactDOM */
 const {
@@ -6804,7 +6804,7 @@ function EvEdit({
         onSaved();
       }
     } catch (er) {
-      setErr(String(er && er.message || er));
+      setErr(evUpErr(er));
     } finally {
       setUp(null);
     }
@@ -6885,7 +6885,7 @@ function EvEdit({
     onChange: pick
   })), /*#__PURE__*/React.createElement("div", {
     className: "ev-hint"
-  }, "PDF \u0434\u043E 20 \u041C\u0411. \u041D\u043E\u0432\u044B\u0439 \u0444\u0430\u0439\u043B \u0437\u0430\u043C\u0435\u043D\u0438\u0442 \u043F\u0440\u0435\u0436\u043D\u0438\u0439 \u0441\u0440\u0430\u0437\u0443; \u0441\u0441\u044B\u043B\u043A\u0430, \u0430\u0432\u0442\u043E\u0440\u044B \u0438 \u043C\u0435\u0441\u0442\u043E \u043D\u0430 \u0433\u043B\u0430\u0432\u043D\u043E\u0439 \u0441\u043E\u0445\u0440\u0430\u043D\u044F\u0442\u0441\u044F.")), err && /*#__PURE__*/React.createElement("div", {
+  }, "PDF \u0434\u043E 20 \u041C\u0411. \u041D\u043E\u0432\u044B\u0439 \u0444\u0430\u0439\u043B \u0437\u0430\u043C\u0435\u043D\u0438\u0442 \u043F\u0440\u0435\u0436\u043D\u0438\u0439 \u0441\u0440\u0430\u0437\u0443; \u0441\u0441\u044B\u043B\u043A\u0430, \u0430\u0432\u0442\u043E\u0440\u044B \u0438 \u043C\u0435\u0441\u0442\u043E \u043D\u0430 \u0433\u043B\u0430\u0432\u043D\u043E\u0439 \u0441\u043E\u0445\u0440\u0430\u043D\u044F\u0442\u0441\u044F."), /*#__PURE__*/React.createElement(EvSigmaNote, null)), err && /*#__PURE__*/React.createElement("div", {
     className: "ev-err",
     role: "alert"
   }, err), /*#__PURE__*/React.createElement("div", {
@@ -6923,6 +6923,31 @@ const evUpload = async (url, f, onPct) => {
   }
   return last;
 };
+// На рабочих устройствах в сети Sigma отправка документов может быть закрыта правилами кибербезопасности:
+// говорим об этом заранее (под полем файла) и в ошибке, если файл не ушёл.
+const EV_SIGMA = "В сети Sigma загрузка документов может не работать — так устроены правила кибербезопасности. Тогда добавьте файл с личного устройства, например с телефона.";
+const evUpErr = e => e instanceof TypeError ? "Файл не загрузился. Если вы в сети Sigma, загрузка документов может быть закрыта правилами кибербезопасности — добавьте файл с личного устройства, например с телефона." : String(e && e.message || e);
+function EvSigmaNote() {
+  return /*#__PURE__*/React.createElement("div", {
+    className: "ev-sigma",
+    role: "note"
+  }, /*#__PURE__*/React.createElement("svg", {
+    width: "14",
+    height: "14",
+    viewBox: "0 0 24 24",
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: "1.8",
+    strokeLinecap: "round",
+    "aria-hidden": "true"
+  }, /*#__PURE__*/React.createElement("circle", {
+    cx: "12",
+    cy: "12",
+    r: "9"
+  }), /*#__PURE__*/React.createElement("path", {
+    d: "M12 11v6M12 7.5v.2"
+  })), /*#__PURE__*/React.createElement("span", null, EV_SIGMA));
+}
 const evPdfBad = f => !f ? "" : !/\.pdf$/i.test(f.name) && f.type !== "application/pdf" ? "Нужен файл PDF. Word и PowerPoint сохраните в PDF." : f.size > 20 * 1024 * 1024 ? "Файл больше 20 МБ." : "";
 
 // Поля мероприятия — общие для «Предложить мероприятие» и нового мероприятия в форме итогов
@@ -7147,7 +7172,7 @@ function EvShare({
         draft: !!dr.annotation
       });
     } catch (e) {
-      setErr(String(e && e.message || e));
+      setErr(evUpErr(e));
     } finally {
       setUp(null);
     }
@@ -7234,7 +7259,7 @@ function EvShare({
     }
   }), /*#__PURE__*/React.createElement("div", {
     className: "ev-hint"
-  }, "PDF \u0434\u043E 20 \u041C\u0411 \u2014 \u0431\u0443\u0434\u0435\u0442 \u0447\u0438\u0442\u0430\u0442\u044C\u0441\u044F \u043F\u0440\u044F\u043C\u043E \u0432 AuditLens, \u043F\u043E \u0441\u0442\u0440\u0430\u043D\u0438\u0446\u0430\u043C. Word \u0438 PowerPoint \u0441\u043E\u0445\u0440\u0430\u043D\u0438\u0442\u0435 \u0432 PDF. \u0414\u043E\u043A\u0443\u043C\u0435\u043D\u0442\u044B \u0441 \u043F\u043E\u043C\u0435\u0442\u043A\u043E\u0439 \u043E\u0433\u0440\u0430\u043D\u0438\u0447\u0435\u043D\u043D\u043E\u0433\u043E \u0434\u043E\u0441\u0442\u0443\u043F\u0430 \u0438 \u0434\u0430\u043D\u043D\u044B\u043C\u0438 \u043A\u043B\u0438\u0435\u043D\u0442\u043E\u0432 \u043D\u0435 \u0437\u0430\u0433\u0440\u0443\u0436\u0430\u0439\u0442\u0435.")), st && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
+  }, "PDF \u0434\u043E 20 \u041C\u0411 \u2014 \u0431\u0443\u0434\u0435\u0442 \u0447\u0438\u0442\u0430\u0442\u044C\u0441\u044F \u043F\u0440\u044F\u043C\u043E \u0432 AuditLens, \u043F\u043E \u0441\u0442\u0440\u0430\u043D\u0438\u0446\u0430\u043C. Word \u0438 PowerPoint \u0441\u043E\u0445\u0440\u0430\u043D\u0438\u0442\u0435 \u0432 PDF. \u0414\u043E\u043A\u0443\u043C\u0435\u043D\u0442\u044B \u0441 \u043F\u043E\u043C\u0435\u0442\u043A\u043E\u0439 \u043E\u0433\u0440\u0430\u043D\u0438\u0447\u0435\u043D\u043D\u043E\u0433\u043E \u0434\u043E\u0441\u0442\u0443\u043F\u0430 \u0438 \u0434\u0430\u043D\u043D\u044B\u043C\u0438 \u043A\u043B\u0438\u0435\u043D\u0442\u043E\u0432 \u043D\u0435 \u0437\u0430\u0433\u0440\u0443\u0436\u0430\u0439\u0442\u0435."), !st && /*#__PURE__*/React.createElement(EvSigmaNote, null)), st && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
     className: "ev-f"
   }, /*#__PURE__*/React.createElement("span", {
     className: "ev-lbl"
