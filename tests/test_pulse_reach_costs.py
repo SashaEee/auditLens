@@ -158,3 +158,71 @@ def test_reach_sql_counts_question_once_and_active_hours():
     assert "PARTITION BY username, coalesce(payload->>'session_id', '')" in src
     assert "created_at >= (CAST(:since AS timestamp) AT TIME ZONE 'Europe/Moscow')" in src
     assert "for u, d in days" in src and "names.get(u)" in src
+
+
+class _Resp:
+    def __init__(self, code, body):
+        self.status_code, self._body = code, body
+
+    def json(self):
+        return self._body
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise RuntimeError(f"HTTP {self.status_code}")
+
+
+def _costs_env(monkeypatch):
+    monkeypatch.setenv("CLOUD_COSTS_URL", "https://costs.example/activity")
+    monkeypatch.setenv("CLOUD_COSTS_TOKEN", "t")
+    monkeypatch.setenv("CLOUD_COSTS_DEPARTMENT", "dep")
+    monkeypatch.delenv("CLOUD_COSTS_THRESHOLD", raising=False)
+
+
+def test_costs_new_api_only_period_and_own_department(monkeypatch):
+    """С 13.11.2026 сервис принимает только period и отдаёт блок на каждый отдел: берём свой,
+    чужие траты не попадают никуда; прежние параметры он отклонял ошибкой 422."""
+    import httpx
+    _costs_env(monkeypatch)
+    calls = []
+    body = {"period": {"start": "2026-11-12T00:00:00+03:00", "end": "2026-11-13T00:00:00+03:00"},
+            "as_of": "2026-11-13T00:00:00+03:00",
+            "dep": {"total": 100.5, "spend": [{"api_key": "app", "cost": 60.5, "percent": 60,
+                                               "models": [{"name": "m/a", "cost": 60.5, "percent": 100}]}]},
+            "other": {"total": 999.0, "spend": [{"api_key": "x", "cost": 999.0, "models": []}]}}
+    monkeypatch.setattr(httpx, "get", lambda url, params, headers, timeout: calls.append(params) or _Resp(200, body))
+    j = CC._get("day", "2026-11-12")
+    assert calls == [{"period": "2026-11-12"}]
+    assert j["total"] == {"current": 100.5, "threshold": None} and j["as_of"] == body["as_of"]
+    assert [s["api_key"] for s in j["spend"]] == ["app"]
+
+
+def test_costs_old_api_fallback_on_422(monkeypatch):
+    import httpx
+    _costs_env(monkeypatch)
+    calls = []
+    old = {"total": {"current": 5.0, "threshold": 2600000}, "spend": [], "as_of": "2026-11-01T00:00:00+03:00"}
+
+    def fake(url, params, headers, timeout):
+        calls.append(params)
+        return _Resp(422, {}) if len(calls) == 1 else _Resp(200, old)
+    monkeypatch.setattr(httpx, "get", fake)
+    assert CC._get("month", "2026-10") == old
+    assert calls[1] == {"aggregation": "month", "period": "2026-10", "department": "dep"}
+
+
+def test_costs_threshold_when_service_stops_sending_it(monkeypatch):
+    import pytest
+    _costs_env(monkeypatch)
+    monkeypatch.setenv("CLOUD_COSTS_THRESHOLD", "2 600 000")
+    assert CC._last_threshold() == 2600000.0
+    monkeypatch.delenv("CLOUD_COSTS_THRESHOLD")
+
+    class S:                                  # в базе — дневной порог прежнего сервиса
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def execute(self, *a, **k): return type("R", (), {"scalar": lambda self: 86666.66})()
+    monkeypatch.setattr(CC.db, "session", lambda: S())
+    assert CC._last_threshold() == 2600000.0
+    with pytest.raises(ValueError):
+        CC._normalize({"period": {}, "as_of": None, "other": {}}, "dep")

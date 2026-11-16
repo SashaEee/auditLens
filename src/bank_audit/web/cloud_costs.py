@@ -12,7 +12,13 @@
   CLOUD_COSTS_DEPARTMENT отдел токена;
   CLOUD_COSTS_APP_KEYS   имена ключей AuditLens через запятую (остальные ключи
                          отдела — «другие задачи отдела»);
-  CLOUD_COSTS_SINCE      с какого дня собирать историю (по умолчанию 2026-06-01).
+  CLOUD_COSTS_SINCE      с какого дня собирать историю (по умолчанию 2026-06-01);
+  CLOUD_COSTS_THRESHOLD  порог отдела на месяц, ₽ — если сервис его не отдаёт (необязательно).
+
+С 13.11.2026 сервис принимает только period (день «ГГГГ-ММ-ДД», месяц «ГГГГ-ММ», год
+«ГГГГ») и отвечает блоком на каждый отдел без порога и темпа; на прежние параметры —
+422 «Unknown query parameter(s)». Ответ приводится к прежнему виду (_normalize), из
+блоков берётся только свой отдел — траты чужих отделов не сохраняются.
 """
 from __future__ import annotations
 
@@ -44,13 +50,49 @@ def configured() -> bool:
     return bool(c["url"] and c["token"] and c["dept"])
 
 
+def _normalize(j: dict, dept: str) -> dict:
+    """Ответ сервиса → прежний вид {spend, total: {current, threshold}, as_of, pace}.
+    Новый ответ — {period, as_of, <отдел>: {total, spend}, …}; прежний (только свой
+    отдел, со spend наверху) возвращается как есть."""
+    if isinstance(j.get("spend"), list):
+        return j
+    block = j.get(dept)
+    if not isinstance(block, dict):
+        raise ValueError(f"в ответе сервиса нет отдела {dept}")
+    return {"spend": block.get("spend") or [], "as_of": j.get("as_of"), "pace": None,
+            "total": {"current": block.get("total"), "threshold": None}, "period": j.get("period")}
+
+
 def _get(aggregation: str, period: str) -> dict:
+    """aggregation — для прежнего сервиса; новый понимает вид периода по самой строке."""
     import httpx
     c = _cfg()
-    r = httpx.get(c["url"], params={"aggregation": aggregation, "period": period, "department": c["dept"]},
-                  headers={"Authorization": "Bearer " + c["token"]}, timeout=30)
+    head = {"Authorization": "Bearer " + c["token"]}
+    r = httpx.get(c["url"], params={"period": period}, headers=head, timeout=30)
+    if r.status_code == 422:             # прежний сервис: без вида и отдела не отвечает
+        r = httpx.get(c["url"], params={"aggregation": aggregation, "period": period, "department": c["dept"]},
+                      headers=head, timeout=30)
     r.raise_for_status()
-    return r.json()
+    return _normalize(r.json(), c["dept"])
+
+
+def _last_threshold() -> float | None:
+    """Порог отдела НА МЕСЯЦ, когда сервис его не отдаёт: из настройки, иначе по последнему
+    известному. В базе хранится дневной порог прежнего сервиса — месячный, делённый на 30
+    (2 600 000 → 86 666,66), поэтому месячный — дневной × 30, с округлением до тысяч."""
+    raw = os.getenv("CLOUD_COSTS_THRESHOLD", "").strip().replace(" ", "")
+    if raw:
+        try:
+            return float(raw)
+        except ValueError:
+            log.warning("cloud_costs: CLOUD_COSTS_THRESHOLD не число")
+    try:
+        with db.session() as s:
+            v = s.execute(text("SELECT threshold FROM cloud_spend_meta WHERE threshold IS NOT NULL"
+                               " ORDER BY day DESC LIMIT 1")).scalar()
+        return float(round(float(v) * 30, -3)) if v is not None else None
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _today() -> dt.date:
@@ -169,7 +211,7 @@ def summary() -> dict:
     app_month = sum(float(r[1] or 0) for r in days if r[0] >= m0)
     if live.get("spend"):
         app_month = sum(float(k.get("cost") or 0) for k in live["spend"] if k.get("api_key") in app)
-    threshold = float(tot["threshold"]) if tot.get("threshold") is not None else None
+    threshold = float(tot["threshold"]) if tot.get("threshold") is not None else _last_threshold()
     as_of = live.get("as_of")
     dim = calendar.monthrange(today.year, today.month)[1]
     if as_of:
