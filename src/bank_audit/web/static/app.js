@@ -1,4 +1,4 @@
-// Собрано из app.jsx (sha256 923f2fcceb230e865d389bea3249ddd2c9f7c36d40db738ce3c0ead9909a6e89): scripts/build_frontend.js. Правьте .jsx, не этот файл.
+// Собрано из app.jsx (sha256 6ca3132ea51e3c7405b97f67079e3936062df8fed34dcb141620daebae54826d): scripts/build_frontend.js. Правьте .jsx, не этот файл.
 function _extends() { return _extends = Object.assign ? Object.assign.bind() : function (n) { for (var e = 1; e < arguments.length; e++) { var t = arguments[e]; for (var r in t) ({}).hasOwnProperty.call(t, r) && (n[r] = t[r]); } return n; }, _extends.apply(null, arguments); }
 /* global React, ReactDOM */
 const {
@@ -7629,7 +7629,11 @@ function EvEventPage({
   (d.summary && d.summary.refs || []).forEach((mid, i) => {
     refN[mid] = i + 1;
   });
-  const shown = more ? press : press.slice(0, 6);
+  // публикации, на которые ссылается пересказ, — первыми и по номерам: цифру из текста
+  // видно в списке, не раскрывая его целиком
+  const pressO = press.slice().sort((x, y) => (refN[x.id] || 99) - (refN[y.id] || 99));
+  const cut = Math.max(6, Object.keys(refN).length);
+  const shown = more ? pressO : pressO.slice(0, cut);
   return /*#__PURE__*/React.createElement("div", {
     className: "fade-in evp"
   }, /*#__PURE__*/React.createElement("div", {
@@ -7743,11 +7747,11 @@ function EvEventPage({
     className: "who"
   }, "\u043E\u0442\u043A\u0440\u044B\u0442\u044B\u0435 \u043F\u0443\u0431\u043B\u0438\u043A\u0430\u0446\u0438\u0438: \u0438\u0437 \u0438\u0442\u043E\u0433\u043E\u0432 \u043A\u043E\u043B\u043B\u0435\u0433 \u0438 \u043D\u0430\u0439\u0434\u0435\u043D\u043D\u044B\u0435 \u043F\u043E\u0438\u0441\u043A\u043E\u043C")), press.length ? /*#__PURE__*/React.createElement("div", {
     className: "surface ev-mats"
-  }, shown.map(m => matRow(m, refN[m.id])), press.length > 6 && /*#__PURE__*/React.createElement("button", {
+  }, shown.map(m => matRow(m, refN[m.id])), press.length > cut && /*#__PURE__*/React.createElement("button", {
     type: "button",
     className: "ev-more",
     onClick: () => setMore(v => !v)
-  }, more ? "Свернуть" : `Ещё ${press.length - 6} ${plural(press.length - 6, "публикация", "публикации", "публикаций")}`)) : /*#__PURE__*/React.createElement("div", {
+  }, more ? "Свернуть" : `Ещё ${press.length - cut} ${plural(press.length - cut, "публикация", "публикации", "публикаций")}`)) : /*#__PURE__*/React.createElement("div", {
     className: "surface ev-none"
   }, d.materials_at ? "Публикаций о мероприятии не нашлось." : "Публикации ищем на следующий день после мероприятия и ещё раз через неделю.")), d.summary && /*#__PURE__*/React.createElement("section", {
     className: "ev-sec"

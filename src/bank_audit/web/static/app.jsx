@@ -3477,7 +3477,11 @@ function EvEventPage({id,onShare,onEdit}){
     {d.can_manage&&<button type="button" className="ev-mat-x" aria-label="Убрать из списка" data-tip="Убрать из списка (видно только вам)" onClick={()=>hideMat(m)}>×</button>}
   </div>;
   const refN={}; ((d.summary&&d.summary.refs)||[]).forEach((mid,i)=>{refN[mid]=i+1;});
-  const shown=more?press:press.slice(0,6);
+  // публикации, на которые ссылается пересказ, — первыми и по номерам: цифру из текста
+  // видно в списке, не раскрывая его целиком
+  const pressO=press.slice().sort((x,y)=>(refN[x.id]||99)-(refN[y.id]||99));
+  const cut=Math.max(6,Object.keys(refN).length);
+  const shown=more?pressO:pressO.slice(0,cut);
   return <div className="fade-in evp">
     <div className="fy-seg-mob"><OvSeg page="events"/></div>
     <a className="ev-back" href={past?"#events?tab=results":"#events"}><EvIc.back/>Мероприятия</a>
@@ -3521,7 +3525,7 @@ function EvEventPage({id,onShare,onEdit}){
         {past&&<section className="ev-sec">
           <div className="ev-sec-h"><h2 className="eyebrow">Что писали</h2><span className="who">открытые публикации: из итогов коллег и найденные поиском</span></div>
           {press.length?<div className="surface ev-mats">{shown.map(m=>matRow(m,refN[m.id]))}
-              {press.length>6&&<button type="button" className="ev-more" onClick={()=>setMore(v=>!v)}>{more?"Свернуть":`Ещё ${press.length-6} ${plural(press.length-6,"публикация","публикации","публикаций")}`}</button>}</div>
+              {press.length>cut&&<button type="button" className="ev-more" onClick={()=>setMore(v=>!v)}>{more?"Свернуть":`Ещё ${press.length-cut} ${plural(press.length-cut,"публикация","публикации","публикаций")}`}</button>}</div>
             :<div className="surface ev-none">{d.materials_at?"Публикаций о мероприятии не нашлось.":"Публикации ищем на следующий день после мероприятия и ещё раз через неделю."}</div>}
         </section>}
         {d.summary&&<section className="ev-sec">

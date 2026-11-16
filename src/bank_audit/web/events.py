@@ -400,16 +400,32 @@ _TOPIC_SYS = (
     "Ответь JSON: {\"topical\": [номера мероприятий по теме]}.")
 
 
-async def _ask_topics(rows: list[dict]) -> set[int] | None:
+async def _chat(system: str, user: str, max_tokens: int = 3000) -> str:
+    """Один вопрос быстрой модели. Клиента закрываем там же, где открыли: проходы раздела идут
+    в рабочем потоке со своим циклом, и брошенное соединение потом пишет в журнал
+    «Event loop is closed» — ложный след сбоя."""
     from ..ai.analyst import fast_model
-    from ..ai.llm_utils import _loose_json_loads
     from ..ai.report_title import _client
+    client = _client()
+    try:
+        resp = await client.chat.completions.create(
+            model=fast_model(), max_tokens=max_tokens,
+            messages=[{"role": "system", "content": system}, {"role": "user", "content": user}])
+        return resp.choices[0].message.content or ""
+    finally:
+        close = getattr(client, "close", None)
+        if close:
+            try:
+                await close()
+            except Exception:  # noqa: BLE001 — ответ уже получен, закрытие не важно
+                pass
+
+
+async def _ask_topics(rows: list[dict]) -> set[int] | None:
+    from ..ai.llm_utils import _loose_json_loads
     lines = "\n".join(f"{r['event_id']}: {r['title']}" + (f" — {r['organizer']}" if r["organizer"] else "")
                       for r in rows)
-    resp = await _client().chat.completions.create(
-        model=fast_model(), max_tokens=3000,
-        messages=[{"role": "system", "content": _TOPIC_SYS}, {"role": "user", "content": lines}])
-    j = _loose_json_loads(resp.choices[0].message.content or "")
+    j = _loose_json_loads(await _chat(_TOPIC_SYS, lines))
     ids = j.get("topical") if isinstance(j, dict) else None
     if not isinstance(ids, list):
         return None
@@ -417,21 +433,30 @@ async def _ask_topics(rows: list[dict]) -> set[int] | None:
     return {int(x) for x in ids if str(x).isdigit() and int(x) in known}
 
 
-def judge_topics(limit: int = 120) -> dict:
+def judge_topics(limit: int = 120, batch: int = 15) -> dict:
     """Что «по теме аудита», решает модель по названию и организатору — один раз на мероприятие.
-    До её ответа (или при сбое) действует правило по словам; добавленное коллегой — всегда по теме."""
+    До её ответа (или при сбое) действует правило по словам; добавленное коллегой — всегда по теме.
+    Сначала предстоящие: их видят в анонсах. Пачки небольшие — на сорока названиях быстрая модель
+    тратила ответ на рассуждение и обрывала JSON (прод, 16.11.2026). Одна неудачная пачка проход
+    не останавливает, две подряд — модель недоступна, остальное решится в следующий раз."""
     import asyncio
+    day = today_msk()
     rows = _rows("""SELECT event_id, title, organizer FROM industry_event
-                     WHERE topical_by IS NULL AND added_by IS NULL AND hidden_at IS NULL AND ends_on >= :d
-                     ORDER BY starts_on LIMIT :n""", {"d": today_msk() - timedelta(days=PAST_DAYS), "n": limit})
-    done = 0
-    for i in range(0, len(rows), 40):
-        part = rows[i:i + 40]
+                     WHERE topical_by IS NULL AND added_by IS NULL AND hidden_at IS NULL AND ends_on >= :p
+                     ORDER BY (ends_on >= :d) DESC, starts_on LIMIT :n""",
+                 {"p": day - timedelta(days=PAST_DAYS), "d": day, "n": limit})
+    done = fails = 0
+    for i in range(0, len(rows), batch):
+        part = rows[i:i + batch]
         try:
             yes = asyncio.run(_ask_topics(part))
         except Exception as e:  # noqa: BLE001 — модель недоступна: остаётся правило по словам
             log.warning("[events] отбор по теме: модель не ответила (%s)", type(e).__name__)
-            break
+            fails += 1
+            if fails >= 2:
+                break
+            continue
+        fails = 0
         if yes is None:
             continue
         with db.session() as s:
@@ -462,6 +487,18 @@ def _same_site(a: str, b: str) -> bool:
 
 
 _VIDEO_HOSTS = ("vkvideo.ru", "rutube.ru", "youtube.com", "youtu.be")
+_VIDEO_NAME = {"vkvideo.ru": "VK Видео", "rutube.ru": "Rutube", "youtube.com": "YouTube", "youtu.be": "YouTube"}
+# без скриптов видеоплощадка отдаёт своё общее название, а не название ролика
+_VIDEO_GENERIC = re.compile(r"^\s*(vk\s*video|vk\s*видео|rutube|youtube)\b|watch videos|смотреть видео онлайн", re.I)
+
+
+def _video_title(host: str, title: str | None) -> str | None:
+    """Ролик на видеоплощадке: если название страницы — общее название площадки, пишем, что это
+    и где лежит. Что именно в ролике, мы не знаем — и не придумываем."""
+    name = next((n for h, n in _VIDEO_NAME.items() if _same_site(host, h)), None)
+    if name and (not title or _VIDEO_GENERIC.search(title)):
+        return f"Видео на {name}"
+    return title
 
 
 def _is_organizer(host: str, org_host: str, norm_title: str) -> bool:
@@ -533,6 +570,7 @@ def enrich_materials(event_id: int, limit: int = 30) -> int:
                 when = dt.astimezone(MSK).date() if dt else None
         except Exception:  # noqa: BLE001 — сайт закрыт или режет роботов
             pass
+        title = _video_title(_host(r["url"]), title)
         with db.session() as s:
             # пустая строка вместо NULL: «пробовали, заголовка нет» — второй раз не ходим
             s.execute(text("""UPDATE industry_event_material
@@ -597,9 +635,7 @@ def summarize(event_id: int) -> bool:
     """«Коротко о мероприятии» — пересказ модели по открытым публикациям (не по итогам коллег)."""
     import asyncio
 
-    from ..ai.analyst import fast_model
     from ..ai.llm_utils import _loose_json_loads
-    from ..ai.report_title import _client
     ev = _one("SELECT title, starts_on FROM industry_event WHERE event_id = :e", {"e": event_id})
     mats = _rows("""SELECT material_id, host, title, snippet FROM industry_event_material
                      WHERE event_id = :e AND hidden_at IS NULL AND kind = 'press' AND COALESCE(title, '') <> ''
@@ -609,13 +645,9 @@ def summarize(event_id: int) -> bool:
     listing_ = "\n".join(f"[{i + 1}] {m['host']}: {m['title']}" + (f" — {m['snippet'][:400]}" if m["snippet"] else "")
                          for i, m in enumerate(mats))
 
-    async def ask():
-        return await _client().chat.completions.create(
-            model=fast_model(), max_tokens=3000,
-            messages=[{"role": "system", "content": _SUM_SYS},
-                      {"role": "user", "content": f"Мероприятие: {ev['title']}, {ev['starts_on']:%d.%m.%Y}\n\n{listing_}"}])
     try:
-        j = _loose_json_loads(asyncio.run(ask()).choices[0].message.content or "")
+        j = _loose_json_loads(asyncio.run(_chat(
+            _SUM_SYS, f"Мероприятие: {ev['title']}, {ev['starts_on']:%d.%m.%Y}\n\n{listing_}")))
     except Exception as e:  # noqa: BLE001
         log.warning("[events] пересказ не получен (%s)", type(e).__name__)
         return False
@@ -874,15 +906,10 @@ async def draft_annotation(doc_text: str) -> dict:
     if len((doc_text or "").strip()) < 200:
         return {}
     try:
-        from ..ai.analyst import fast_model
         from ..ai.llm_utils import _loose_json_loads
-        from ..ai.report_title import _client
         # запас по длине: быстрая модель сначала рассуждает (≈1,5 тыс. знаков), и при лимите в 600
         # ответ обрывался на середине JSON (проверено на проде 16.11)
-        resp = await _client().chat.completions.create(
-            model=fast_model(), max_tokens=2500,
-            messages=[{"role": "system", "content": _DRAFT_SYS}, {"role": "user", "content": doc_text[:6000]}])
-        raw = resp.choices[0].message.content or ""
+        raw = await _chat(_DRAFT_SYS, doc_text[:6000], max_tokens=2500)
         try:
             j = _loose_json_loads(raw)
         except ValueError:

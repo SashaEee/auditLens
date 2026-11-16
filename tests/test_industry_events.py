@@ -274,3 +274,40 @@ def test_doc_kind_and_single_upload():
     E.put_part("u", "secondupload", 0, 2, b"b")
     assert set(E._PARTS) == {("v", "otheruser001"), ("u", "secondupload")}
     E._PARTS.clear()
+
+
+def test_video_title_and_topic_batches(monkeypatch):
+    from bank_audit.web import events as E
+    # видеоплощадка без скриптов отдаёт своё общее название — пишем, что это и где, а не выдаём его за ролик
+    assert E._video_title("vkvideo.ru", "VK Video: watch videos online for free") == "Видео на VK Видео"
+    assert E._video_title("rutube.ru", None) == "Видео на Rutube"
+    assert E._video_title("vkvideo.ru", "Конференция «Фокус на клиента»: пленарная сессия") \
+        == "Конференция «Фокус на клиента»: пленарная сессия"
+    assert E._video_title("cbr.ru", "Банк России") == "Банк России" and E._video_title("cbr.ru", None) is None
+
+    # отбор по теме: одна неудачная пачка проход не останавливает, две подряд — останавливают
+    rows = [{"event_id": i, "title": f"Форум {i}", "organizer": ""} for i in range(1, 46)]
+    monkeypatch.setattr(E, "_rows", lambda sql, p=None: rows)
+    saved: list[tuple[int, bool]] = []
+
+    class _S:
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def execute(self, q, p): saved.append((p["e"], p["t"]))
+    monkeypatch.setattr(E.db, "session", lambda: _S())
+
+    calls = []
+    async def ask(part, fail=(2,)):
+        calls.append(len(part))
+        if len(calls) in fail:
+            raise ValueError("оборванный ответ")
+        return {part[0]["event_id"]}
+    monkeypatch.setattr(E, "_ask_topics", ask)
+    assert E.judge_topics() == {"judged": 30, "of": 45} and calls == [15, 15, 15]
+    assert (1, True) in saved and (2, False) in saved and (31, True) in saved and all(e not in range(16, 31) for e, _ in saved)
+
+    calls.clear(); saved.clear()
+    async def down(part):
+        calls.append(len(part)); raise TimeoutError
+    monkeypatch.setattr(E, "_ask_topics", down)
+    assert E.judge_topics() == {"judged": 0, "of": 45} and calls == [15, 15] and not saved
