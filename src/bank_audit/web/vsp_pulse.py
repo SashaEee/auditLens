@@ -5,8 +5,9 @@
 /api/vsp/…: по ним видно, что человек открывал — досье отделения, карточку способа действия,
 полный отзыв, выгрузку) и материалы раздела, положенные в аудит-дела.
 
-Доступ к разделу хранится в настройке vsp_users (логины и подразделения штата, см. vsp_api);
-здесь — справочник для его выдачи: подразделения со штатом и люди, у которых раздела ещё нет.
+С 24.11.2026 раздел открыт всем вошедшим; выключатель и прежние списки (логины и подразделения штата)
+хранятся в настройке vsp_users, см. vsp_api. Здесь — кто пользуется и справочник для выдачи доступа,
+если раздел снова закрыть.
 """
 from __future__ import annotations
 
@@ -123,6 +124,7 @@ def report(viewer: str | None, days: int = 30, with_me: bool | None = None) -> d
 
     explicit = set(vsp_api.beta_users()) | vsp_api._env_users_vsp()
     units_open = set(vsp_api.beta_units())
+    everyone = vsp_api.open_to_all()
     unit_of: dict[str, str | None] = {}
     people, rest = [], []
     acc_by_unit: collections.Counter = collections.Counter()
@@ -146,7 +148,7 @@ def report(viewer: str | None, days: int = 30, with_me: bool | None = None) -> d
         o = opens.get(uname)
         d = did.get(uname) or {}
         people.append({**row,
-                       "how": "owner" if owner else "login" if uname in explicit else "unit",
+                       "how": "owner" if owner else "all" if everyone else "login" if uname in explicit else "unit",
                        "seen": seen.isoformat() if seen else None,
                        "views": int(o[1]) if o else 0, "days": int(o[2]) if o else 0,
                        "first": o[3].isoformat() if o and o[3] else None,
@@ -188,7 +190,7 @@ def report(viewer: str | None, days: int = 30, with_me: bool | None = None) -> d
     staff = sum(u["head"] for u in units if u["open"])
     in_units = sum(u["accounts"] for u in units if u["open"])
     return {
-        "days": days, "roster": bool(by_tab),
+        "days": days, "roster": bool(by_tab), "open": everyone,
         "access": {"users": sorted(explicit), "units": sorted(units_open)},
         "units": units,
         "logins": [{"login": u, **next(({"name": r["name"], "unit_name": r["unit_name"]}

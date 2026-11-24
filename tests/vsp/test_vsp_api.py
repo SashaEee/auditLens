@@ -339,7 +339,7 @@ def test_beta_access_from_settings(client, monkeypatch):
     client.who["u"] = "stranger"
     assert client.get("/api/vsp/meta").status_code == 403
     client.who["u"] = "owner"
-    assert client.get("/api/vsp/meta").json()["access"] == {"owner": True, "beta": 1}
+    assert client.get("/api/vsp/meta").json()["access"] == {"owner": True, "open": False, "beta": 1}
 
 
 def _roster_beta(monkeypatch, units=("55",)):
@@ -579,3 +579,68 @@ def test_progress_never_blocks_the_first_request(scene, monkeypatch):
     vsp_api._PROG["at"] = time.monotonic() - vsp_api.PROGRESS_TTL_S - 1           # устарело: отдаём прежнее сразу
     t0 = time.monotonic()
     assert c.get("/api/vsp/meta").json()["progress"] == p and time.monotonic() - t0 < 0.3
+
+
+def _beta_store(monkeypatch, value):
+    """Настройка vsp_users в «базе»: value — что лежит (None — строки нет)."""
+    import contextlib
+    from bank_audit import db
+    from bank_audit.web import vsp_api
+    store = {"v": value}
+
+    class Sess:
+        def execute(self, sql, params=None):
+            q = str(sql)
+            if q.strip().startswith("SELECT value"):
+                return type("R", (), {"scalar": lambda _s: store["v"]})()
+            if "org_member" in q:
+                return type("R", (), {"all": lambda _s: []})()
+            store["v"] = json.loads(params["v"])
+
+        def commit(self):
+            pass
+
+    @contextlib.contextmanager
+    def session():
+        yield Sess()
+    monkeypatch.setattr(db, "session", session)
+    monkeypatch.setattr(vsp_api, "_BETA", {"at": -1e9, "v": {"open": False}})
+    monkeypatch.setenv("ADMIN_USERS", "owner")
+    monkeypatch.delenv("VSP_USERS", raising=False)
+    return store
+
+
+def test_section_is_open_to_everyone_unless_switched_off(monkeypatch):
+    """С 24.11 раздел открыт всем вошедшим. Выключатель — closed в настройке: тогда прежние правила."""
+    from bank_audit.web import vsp_api
+    _beta_store(monkeypatch, None)                               # настройки нет — открыто
+    assert vsp_api.open_to_all() and vsp_api.can_vsp("stranger-1") and vsp_api.can_vsp("owner")
+    assert not vsp_api.can_vsp(None) and not vsp_api.can_vsp("")  # без логина — нет
+    _beta_store(monkeypatch, {"users": ["named"], "units": ["55"]})   # старые списки без closed — тоже открыто
+    assert vsp_api.can_vsp("stranger-1")
+    _beta_store(monkeypatch, {"users": ["named"], "units": [], "closed": True})
+    assert not vsp_api.open_to_all()
+    assert vsp_api.can_vsp("named") and vsp_api.can_vsp("owner") and not vsp_api.can_vsp("stranger-1")
+
+
+def test_switch_survives_list_changes_and_database_outage(monkeypatch):
+    from bank_audit.web import vsp_api
+    store = _beta_store(monkeypatch, {"users": ["named"], "units": ["55"]})
+    assert vsp_api.set_beta(None, None, "owner", open_all=False) == {"users": ["named"], "units": ["55"], "closed": True}
+    assert store["v"]["closed"] is True
+    assert vsp_api.set_beta(["named", "second"], None, "owner")["closed"] is True   # правка списка не открывает раздел
+    assert "closed" not in vsp_api.set_beta(None, None, "owner", open_all=True)     # а переключатель — открывает
+    assert "closed" not in store["v"]
+    # база недоступна: прежнее состояние остаётся (на свежем запуске — закрыто, как и было до открытия)
+    import contextlib
+    from bank_audit import db
+
+    @contextlib.contextmanager
+    def broken():
+        raise RuntimeError("нет базы")
+        yield
+    monkeypatch.setattr(db, "session", broken)
+    monkeypatch.setattr(vsp_api, "_BETA", {"at": -1e9, "v": {"open": False}})
+    assert not vsp_api.can_vsp("stranger-1") and vsp_api.can_vsp("owner")
+    monkeypatch.setattr(vsp_api, "_BETA", {"at": -1e9, "v": {"open": True}})
+    assert vsp_api.can_vsp("stranger-1")                        # был открыт — сбой базы раздел не закрывает

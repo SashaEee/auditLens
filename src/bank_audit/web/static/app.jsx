@@ -14475,7 +14475,7 @@ function VTourWelcome({stats,onStart,onLater,onSkip}){
   return ReactDOM.createPortal(<div className="vsp vr vt-wrap" role="dialog" aria-modal="true" aria-labelledby="vt-w-title">
     <section className="vt-modal" ref={ref} tabIndex={-1}>
       <div className="vt-m-top">
-        <div className="eyebrow">Раздел обновлён · бета · обучение</div>
+        <div className="eyebrow">Раздел обновлён · обучение</div>
         <h2 id="vt-w-title" className="vt-display">Знакомство с <em>Аудитом сети ВСП</em></h2>
         <p className="vt-lede">{stats&&stats.read?<>Модель прочитала {k(stats.read)} отзывов{stats.points?` о ${vN(stats.points)} отделениях`:""} и нашла {k(stats.stories)} {vPl(stats.stories,"историю","истории","историй")}, где клиенты описывают действия сотрудников. </>:null}
           Вкладка ищет массовое: один приём у многих клиентов, в нескольких отделениях, — и к каждому выводу даёт доказательство и готовый запрос данных.</p>
@@ -14666,7 +14666,7 @@ function VspPage(){
     if(Object.keys(stRef.current.L).length)return;            // пришли по ссылке на слой — не мешаем
     tourShown.current=true;const t=setTimeout(()=>{setTour({phase:"welcome",idx:0});tourTrk("shown");},900);
     return()=>clearTimeout(t);},[me,meta]);
-  if(me&&!me.can_vsp)return <ErrState msg="Раздел открыт только владельцу инструмента."/>;
+  if(me&&!me.can_vsp)return <ErrState msg="Раздел сейчас закрыт. Если он нужен для работы, напишите через «Обратную связь» внизу меню."/>;
   const gosbs=map&&!map.err?map.gosbs:[];
   const kinds=meta&&!meta.err?meta.kinds:[];
   const nav=meta&&!meta.err?meta.nav||{}:{};
@@ -14679,10 +14679,10 @@ function VspPage(){
   const mailIsOn=mailOn!=null?mailOn:!!(me&&me.prefs&&me.prefs.vsp_mail&&me.prefs.vsp_mail.on);
   const badge={schemes:nav.up,where:nav.listed};
   const depth=k=>openL.indexOf(k);
-  const access=meta&&meta.access&&meta.access.owner?(meta.access.beta?`бета: вы и ещё ${meta.access.beta} ${vPl(meta.access.beta,"участник","участника","участников")}`:"раздел виден только вам"):"бета-версия раздела";
+  const access=meta&&meta.access&&meta.access.owner&&!meta.access.open?(meta.access.beta?`закрыт: вы и ещё ${meta.access.beta} ${vPl(meta.access.beta,"участник","участника","участников")}`:"раздел виден только вам"):"";
   return <VEv.Provider value={evCtx}><div className="vsp vr fade-in">
     <div className="vr-head">
-      <div className="vr-brand"><h1>Аудит сети ВСП</h1><span className="vr-beta" title={access}>бета</span></div>
+      <div className="vr-brand"><h1>Аудит сети ВСП</h1>{access&&<span className="vr-beta" title={access}>закрыт</span>}</div>
       <div className="vr-tabs" role="tablist" aria-label="Разделы" data-tour="tabs">{S.map(([k,l])=><button key={k} role="tab" aria-selected={st.s===k} className={st.s===k?"on":""}
         onClick={()=>st.s!==k&&go(k)} title={k==="schemes"&&nav.up?`${nav.up} ${vPl(nav.up,"способ действия растёт или появился","способа действия растут или появились","способов действия растут или появились")}`:k==="where"&&nav.listed?`${nav.listed} ${vPl(nav.listed,"отделение","отделения","отделений")} на полках`:undefined}>
         {l}{badge[k]?<span className="vr-tabn">{vN(badge[k])}</span>:null}{k==="wait"&&!waitSeen&&<i className="vr-tabnew" title="Новый раздел" aria-label="новый раздел"/>}</button>)}</div>
@@ -14693,7 +14693,7 @@ function VspPage(){
       <span className={"vr-live"+(watch&&watch.state==="late"?" late":watch&&watch.state==="off"?" off":"")} title={watch&&watch.state==="late"?"Модель отстаёт с чтением новых отзывов":"Новые отзывы прочитаны моделью"}><i aria-hidden="true"/>
         {meta&&meta.run?`Данные на ${vDay(meta.run.finished_at)}`:"Загружаю данные"}</span>
       {map&&!map.err&&map.points_total?<span>вся сеть: {vN(map.points_total)} {vPl(map.points_total,"отделение","отделения","отделений")}</span>:null}
-      <span>{access}</span><span className="sp"/>
+      {access&&<span>{access}</span>}<span className="sp"/>
       {/* подписка на ежедневное письмо: в строке под шапкой — в самой шапке с пятым разделом уже нет места на ноутбуке */}
       <button className={"btn btn-ghost vsm vr-mailbtn"+(mailIsOn?" on":"")} onClick={()=>openLayer("mail","1")}
         title={mailIsOn?"Ежедневное письмо по разделу включено — настроить или отключить":"Получать новое по разделу письмом раз в день: тяжёлые истории и жалобы на ожидание"}>
@@ -18599,7 +18599,7 @@ const PU2_CSS_VSP=`
 `;
 const PU_VSP_PER=[[7,"7 дн"],[30,"30 дн"],[90,"90 дн"]];
 const PU_VSP_DID=[["dossier","досье"],["wave","способы"],["hot","очаги"],["evidence","отзывы"],["export","выгрузки"],["case","в дело"]];
-const PU_VSP_HOW={owner:"владелец",login:"по логину",unit:"по подразделению"};
+const PU_VSP_HOW={owner:"владелец",login:"по логину",unit:"по подразделению",all:"открыт всем"};
 const puMin=(m)=>{ m=+m||0; return m<=0?"—":m<1?"меньше минуты":m<60?`${Math.round(m)} мин`:`${puDec(m/60,1)} ч`; };
 
 // Кому открыт раздел: подразделения штата целиком и отдельные люди по логину
@@ -18616,9 +18616,23 @@ function PuVspAccess({d}){
   const qq=q.trim().toLowerCase();
   const sug=qq.length>=2?rest.filter(r=>(r.name||"").toLowerCase().includes(qq)||(r.login||"").toLowerCase().includes(qq)).slice(0,7):[];
   const s=d.summary||{};
+  const everyone=!!d.open;
+  const setAll=(v)=>save({open:v},v?"Раздел открыт всем":"Раздел закрыт: доступ только по спискам ниже");
   return <PuCard id="pu2-vsp-access" span={12} title="Кому открыт раздел"
       meta={d.roster?"меняется сразу, без перезапуска":"штат не загружен — доступ только по логинам"}>
-    <h3 className="pu2-subh" style={{marginTop:4}}>Подразделения целиком</h3>
+    <div className="pu2-vs-units" role="group" aria-label="Открыт всем">
+      <button type="button" className={"pu2-vs-unit"+(everyone?" on":"")} disabled={busy} aria-pressed={everyone}
+          onClick={()=>everyone?setAsk({all:true}):setAll(true)}
+          data-tip={everyone?"Нажмите, чтобы закрыть раздел: останутся списки ниже":"Нажмите, чтобы открыть раздел всем, кто входит в AuditLens"}>
+        <span><b>Всем, кто входит в AuditLens</b><small>{everyone?"раздел открыт всем; списки ниже сейчас не действуют":"раздел открыт только по спискам ниже"}</small></span>
+        <span className={"pu2-tgl"+(everyone?" on":"")} aria-hidden="true"/></button>
+    </div>
+    {ask&&ask.all&&<div className="pu2-vs-ask" role="alertdialog" aria-label="Подтверждение">
+      <span>Закрыть раздел для всех, кого нет в списках ниже? Он пропадёт из меню у остальных.</span><span className="pu2-sp"/>
+      <button type="button" className="btn btn-sm btn-ghost" disabled={busy} onClick={()=>setAsk(null)}>Отмена</button>
+      <button type="button" className="btn btn-sm btn-primary" disabled={busy} onClick={()=>setAll(false)}>{busy?"Сохраняю…":"Закрыть"}</button>
+    </div>}
+    <h3 className="pu2-subh">Подразделения целиком</h3>
     {units.length?<div className="pu2-vs-units" role="group" aria-label="Подразделения">
       {units.map(u=><button key={u.code} type="button" className={"pu2-vs-unit"+(u.open?" on":"")} disabled={busy}
           aria-pressed={!!u.open} onClick={()=>setAsk(u)}
@@ -18626,7 +18640,7 @@ function PuVspAccess({d}){
         <span><b>{u.name}</b><small>{puNum(u.head)} в штате · заходили в AuditLens {puNum(u.accounts)}</small></span>
         <span className={"pu2-tgl"+(u.open?" on":"")} aria-hidden="true"/></button>)}
     </div>:<PuEmpty>Штат не загружен: загрузите кадровую выгрузку в разделе «Итоги» — тогда раздел можно будет открывать подразделениями.</PuEmpty>}
-    {ask&&<div className="pu2-vs-ask" role="alertdialog" aria-label="Подтверждение">
+    {ask&&!ask.all&&<div className="pu2-vs-ask" role="alertdialog" aria-label="Подтверждение">
       <span>{ask.open?<>Закрыть раздел для <b>{ask.name}</b>? {puNum(ask.head)} {plural(ask.head,"человек потеряет","человека потеряют","человек потеряют")} доступ.</>
         :<>Открыть раздел для <b>{ask.name}</b>? Его {plural(ask.head,"увидит","увидят","увидят")} {puNum(ask.head)} {plural(ask.head,"человек","человека","человек")}, включая тех, кто ещё не заходил в AuditLens.</>}</span>
       <span className="pu2-sp"/>
@@ -18678,12 +18692,12 @@ function PuVspSec(){
       :<span className="pu2-muted">{r.views?"только главная":"—"}</span>; };
   return <>{tools}
     <div className="pu2-grid">
-      <PuKpi label="Раздел открыт" icon="user" value={puNum((+s.staff||0)+(+s.extra||0))} unit=" чел."
-        sub={openUnits.length?`${openUnits.join(", ")}${s.extra?` · по логину ещё ${puNum(s.extra)}`:""}`
+      <PuKpi label="Раздел открыт" icon="user" value={d.open?"всем":puNum((+s.staff||0)+(+s.extra||0))} unit={d.open?"":" чел."}
+        sub={d.open?`всем, кто входит в AuditLens: сейчас ${puNum(s.with_access)} ${plural(s.with_access,"человек","человека","человек")}`:openUnits.length?`${openUnits.join(", ")}${s.extra?` · по логину ещё ${puNum(s.extra)}`:""}`
           :s.extra?`по логину — ${puNum(s.extra)}`:"пока только вам"}
         tip="Все работающие сотрудники открытых подразделений и те, кому раздел открыт по логину сверх них"/>
-      <PuKpi label="Заходили в AuditLens" value={<>{puNum((+s.accounts||0)+(+s.extra||0))}<small> из {puNum((+s.staff||0)+(+s.extra||0))}</small></>}
-        sub={s.no_account>0?`${puNum(s.no_account)} ещё ни разу не входили`:"у всех есть учётная запись"}
+      <PuKpi label="Заходили в AuditLens" value={d.open?puNum(s.with_access):<>{puNum((+s.accounts||0)+(+s.extra||0))}<small> из {puNum((+s.staff||0)+(+s.extra||0))}</small></>}
+        sub={d.open?"раздел появляется у всех при входе":s.no_account>0?`${puNum(s.no_account)} ещё ни разу не входили`:"у всех есть учётная запись"}
         tip="Сколько людей с доступом уже входили в AuditLens: раздел появляется при первом входе"/>
       <PuKpi label="Открывали раздел" value={<>{puNum(s.opened)}<small> из {puNum(s.with_access)}</small></>}
         sub={`${perL} — ${puNum(s.opened_period)}${c.meOn?"":" · без вас"}`}/>

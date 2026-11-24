@@ -1,7 +1,8 @@
 """API вкладки «Аудит сети ВСП»: только чтение из базы сборщика (vsp_reviews).
 
-Доступ — env VSP_USERS (логины через запятую); пусто — только владелец (ADMIN_USERS).
-Остальным раздел не показывается, сервер отвечает 403.
+Раздел открыт всем, кто вошёл в AuditLens (с 24.11.2026). Запасной выключатель — настройка vsp_users
+со значением {"closed": true}: тогда доступ возвращается к прежним правилам — владелец (ADMIN_USERS),
+логины из VSP_USERS и из базы, подразделения штата; остальным сервер отвечает 403.
 
 База: VSP_DB_URL, а если не задан — адрес основной базы приложения с другой базой
 (VSP_DB_NAME, по умолчанию vsp_reviews) и схемой VSP_DB_SCHEMA (vsp). Соединение
@@ -75,20 +76,21 @@ UTC = timezone.utc
 
 # ── доступ и подключение ───────────────────────────────────────────────────────
 
-# Бета-доступ: владелец (ADMIN_USERS) — всегда; остальные — из VSP_USERS или из базы (app_setting,
+# Доступ: раздел открыт всем, пока в настройке vsp_users не стоит "closed": true (выключатель без выкладки).
+# При закрытом разделе: владелец (ADMIN_USERS) — всегда; остальные — из VSP_USERS или из базы (app_setting,
 # ключ vsp_users: {"users": [логины], "units": [номера подразделений]}). База — чтобы открыть раздел
 # без пересоздания контейнера. Подразделение — чтобы открыть его целиком, включая тех, кто в AuditLens
 # ещё ни разу не заходил: логина такого человека нет, а в штате (org_member, грузится в «Пульсе») он есть.
 # Человек сопоставляется со штатом так же, как в охвате (org_reach): по табельному номеру в конце
 # логина, а если такого номера в штате нет — по имени и фамилии, когда они в штате единственные.
-_BETA: dict = {"at": -1e9, "v": {"users": [], "units": [], "tabs": set(), "all_tabs": set(), "names": set()}}
+_BETA: dict = {"at": -1e9, "v": {"open": False, "users": [], "units": [], "tabs": set(), "all_tabs": set(), "names": set()}}
 
 
 def _beta() -> dict:
     now = time.monotonic()
     if now - _BETA["at"] < 60:
         return _BETA["v"]
-    v = {"users": [], "units": [], "tabs": set(), "all_tabs": set(), "names": set()}
+    v = {"open": False, "users": [], "units": [], "tabs": set(), "all_tabs": set(), "names": set()}
     try:
         from sqlalchemy import text as _t
         from .. import db
@@ -96,6 +98,7 @@ def _beta() -> dict:
             raw = s_.execute(_t("SELECT value FROM app_setting WHERE key = 'vsp_users'")).scalar()
             if isinstance(raw, str):
                 raw = json.loads(raw)
+            v["open"] = not bool((raw or {}).get("closed"))      # база прочитана: открыто, если не закрыто явно
             v["users"] = [str(u).strip() for u in ((raw or {}).get("users") or []) if str(u).strip()]
             v["units"] = [str(u).strip() for u in ((raw or {}).get("units") or []) if str(u).strip()]
             if v["units"]:
@@ -111,10 +114,15 @@ def _beta() -> dict:
                     if key:
                         names.setdefault(key, []).append(unit)
                 v["names"] = {k for k, us in names.items() if len(us) == 1 and us[0] in v["units"]}
-    except Exception:  # noqa: BLE001 — нет таблицы или базы: только владелец и VSP_USERS
-        pass
+    except Exception:  # noqa: BLE001 — нет таблицы или базы: остаётся прежнее состояние, а на старте — владелец и VSP_USERS
+        v["open"] = bool(_BETA["v"].get("open"))
     _BETA.update(at=now, v=v)
     return v
+
+
+def open_to_all() -> bool:
+    """Раздел открыт всем вошедшим (выключатель — vsp_users: {"closed": true})."""
+    return bool(_beta().get("open"))
 
 
 def beta_users() -> list[str]:
@@ -125,14 +133,16 @@ def beta_units() -> list[str]:
     return _beta()["units"]
 
 
-def set_beta(users: list[str] | None, units: list[str] | None, by: str | None) -> dict:
-    """Кому открыт раздел. None — оставить как есть (логины и подразделения меняются независимо)."""
+def set_beta(users: list[str] | None, units: list[str] | None, by: str | None, open_all: bool | None = None) -> dict:
+    """Кому открыт раздел. None — оставить как есть (логины, подразделения и «открыт всем» меняются независимо)."""
     from sqlalchemy import text as _t
     from .. import db
     _BETA.update(at=-1e9)
     cur = _beta()
     val = {"users": sorted({str(u).strip() for u in (cur["users"] if users is None else users) if str(u).strip()}),
            "units": sorted({str(u).strip() for u in (cur["units"] if units is None else units) if str(u).strip()})}
+    if not (cur.get("open", True) if open_all is None else open_all):
+        val["closed"] = True
     with db.session() as s_:
         s_.execute(_t("""INSERT INTO app_setting (key, value, updated_at, updated_by)
                          VALUES ('vsp_users', CAST(:v AS jsonb), now(), :by)
@@ -167,13 +177,21 @@ def _env_users_vsp() -> set[str]:
 def can_vsp(username: str | None, name: str | None = None) -> bool:
     if not username:
         return False
-    if telemetry.is_admin(username):
+    if telemetry.is_admin(username) or open_to_all():
         return True
     return username in _env_users_vsp() or username in beta_users() or _in_units(username, name)
 
 
 def access_usernames() -> set[str]:
-    """Все, у кого раздел открыт и кто уже заходил в AuditLens: по логину и по подразделению."""
+    """Все, у кого раздел открыт и кто уже заходил в AuditLens: все (если открыт всем), иначе по логину и подразделению."""
+    if open_to_all():
+        try:
+            from sqlalchemy import text as _t
+            from .. import db
+            with db.session() as s_:
+                return {u for (u,) in s_.execute(_t("SELECT username FROM app_user")).all()}
+        except Exception:  # noqa: BLE001 — без базы остаются названные по логину
+            pass
     out = set(beta_users()) | _env_users_vsp()
     if beta_units():
         try:
@@ -469,6 +487,7 @@ def access(user: CurrentUser = Depends(get_current_user)):
 
 
 class BetaIn(BaseModel):
+    open: Optional[bool] = None            # True — открыт всем вошедшим, False — только по спискам ниже
     users: Optional[list[str]] = None      # логины; не передано — не менять
     units: Optional[list[str]] = None      # номера подразделений из штата; не передано — не менять
 
@@ -477,15 +496,15 @@ class BetaIn(BaseModel):
 def beta_get(user: CurrentUser = Depends(get_current_user)):
     if not telemetry.is_admin(user.username):
         raise HTTPException(403, "только владельцу")
-    return {"users": beta_users(), "units": beta_units(), "people": len(access_usernames())}
+    return {"open": open_to_all(), "users": beta_users(), "units": beta_units(), "people": len(access_usernames())}
 
 
 @router.post("/beta")
 def beta_set(body: BetaIn, user: CurrentUser = Depends(get_current_user)):
     if not telemetry.is_admin(user.username):
         raise HTTPException(403, "только владельцу")
-    val = set_beta(body.users, body.units, user.username)
-    return {**val, "people": len(access_usernames())}
+    val = set_beta(body.users, body.units, user.username, body.open)
+    return {**val, "open": open_to_all(), "people": len(access_usernames())}
 
 
 @router.get("/overview")
@@ -1571,7 +1590,8 @@ def meta_(user: CurrentUser = Depends(get_current_user)):
             "kinds": [{"kind": k, "name": v.get("name"), "inside": bool(v.get("inside"))}
                       for k, v in sorted(_kinds(run).items())],
             "typed_since": TYPED_SINCE[:4],
-            "access": {"owner": owner, "beta": len(access_usernames()) if owner else None}}
+            "access": {"owner": owner, "open": open_to_all(),
+                       "beta": None if open_to_all() else (len(access_usernames()) if owner else None)}}
 
 
 MAP_FEW = 300            # меньше прочитанных отзывов за период — цвет не показываем (штриховка)

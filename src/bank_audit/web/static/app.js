@@ -1,4 +1,4 @@
-// Собрано из app.jsx (sha256 4596840e1a378c733a26cd0460ea00260c2eabf1f860132082e7aaaa0e1f824d): scripts/build_frontend.js. Правьте .jsx, не этот файл.
+// Собрано из app.jsx (sha256 2abc65d84c9b1ba8315ce7e99cf54f121093a0c628d4365a19dc3a4511e326ac): scripts/build_frontend.js. Правьте .jsx, не этот файл.
 function _extends() { return _extends = Object.assign ? Object.assign.bind() : function (n) { for (var e = 1; e < arguments.length; e++) { var t = arguments[e]; for (var r in t) ({}).hasOwnProperty.call(t, r) && (n[r] = t[r]); } return n; }, _extends.apply(null, arguments); }
 /* global React, ReactDOM */
 const {
@@ -31209,7 +31209,7 @@ function VTourWelcome({
     className: "vt-m-top"
   }, /*#__PURE__*/React.createElement("div", {
     className: "eyebrow"
-  }, "\u0420\u0430\u0437\u0434\u0435\u043B \u043E\u0431\u043D\u043E\u0432\u043B\u0451\u043D \xB7 \u0431\u0435\u0442\u0430 \xB7 \u043E\u0431\u0443\u0447\u0435\u043D\u0438\u0435"), /*#__PURE__*/React.createElement("h2", {
+  }, "\u0420\u0430\u0437\u0434\u0435\u043B \u043E\u0431\u043D\u043E\u0432\u043B\u0451\u043D \xB7 \u043E\u0431\u0443\u0447\u0435\u043D\u0438\u0435"), /*#__PURE__*/React.createElement("h2", {
     id: "vt-w-title",
     className: "vt-display"
   }, "\u0417\u043D\u0430\u043A\u043E\u043C\u0441\u0442\u0432\u043E \u0441 ", /*#__PURE__*/React.createElement("em", null, "\u0410\u0443\u0434\u0438\u0442\u043E\u043C \u0441\u0435\u0442\u0438 \u0412\u0421\u041F")), /*#__PURE__*/React.createElement("p", {
@@ -31942,7 +31942,7 @@ function VspPage() {
     return () => clearTimeout(t);
   }, [me, meta]);
   if (me && !me.can_vsp) return /*#__PURE__*/React.createElement(ErrState, {
-    msg: "\u0420\u0430\u0437\u0434\u0435\u043B \u043E\u0442\u043A\u0440\u044B\u0442 \u0442\u043E\u043B\u044C\u043A\u043E \u0432\u043B\u0430\u0434\u0435\u043B\u044C\u0446\u0443 \u0438\u043D\u0441\u0442\u0440\u0443\u043C\u0435\u043D\u0442\u0430."
+    msg: "\u0420\u0430\u0437\u0434\u0435\u043B \u0441\u0435\u0439\u0447\u0430\u0441 \u0437\u0430\u043A\u0440\u044B\u0442. \u0415\u0441\u043B\u0438 \u043E\u043D \u043D\u0443\u0436\u0435\u043D \u0434\u043B\u044F \u0440\u0430\u0431\u043E\u0442\u044B, \u043D\u0430\u043F\u0438\u0448\u0438\u0442\u0435 \u0447\u0435\u0440\u0435\u0437 \xAB\u041E\u0431\u0440\u0430\u0442\u043D\u0443\u044E \u0441\u0432\u044F\u0437\u044C\xBB \u0432\u043D\u0438\u0437\u0443 \u043C\u0435\u043D\u044E."
   });
   const gosbs = map && !map.err ? map.gosbs : [];
   const kinds = meta && !meta.err ? meta.kinds : [];
@@ -31961,7 +31961,7 @@ function VspPage() {
     where: nav.listed
   };
   const depth = k => openL.indexOf(k);
-  const access = meta && meta.access && meta.access.owner ? meta.access.beta ? `бета: вы и ещё ${meta.access.beta} ${vPl(meta.access.beta, "участник", "участника", "участников")}` : "раздел виден только вам" : "бета-версия раздела";
+  const access = meta && meta.access && meta.access.owner && !meta.access.open ? meta.access.beta ? `закрыт: вы и ещё ${meta.access.beta} ${vPl(meta.access.beta, "участник", "участника", "участников")}` : "раздел виден только вам" : "";
   return /*#__PURE__*/React.createElement(VEv.Provider, {
     value: evCtx
   }, /*#__PURE__*/React.createElement("div", {
@@ -31970,10 +31970,10 @@ function VspPage() {
     className: "vr-head"
   }, /*#__PURE__*/React.createElement("div", {
     className: "vr-brand"
-  }, /*#__PURE__*/React.createElement("h1", null, "\u0410\u0443\u0434\u0438\u0442 \u0441\u0435\u0442\u0438 \u0412\u0421\u041F"), /*#__PURE__*/React.createElement("span", {
+  }, /*#__PURE__*/React.createElement("h1", null, "\u0410\u0443\u0434\u0438\u0442 \u0441\u0435\u0442\u0438 \u0412\u0421\u041F"), access && /*#__PURE__*/React.createElement("span", {
     className: "vr-beta",
     title: access
-  }, "\u0431\u0435\u0442\u0430")), /*#__PURE__*/React.createElement("div", {
+  }, "\u0437\u0430\u043A\u0440\u044B\u0442")), /*#__PURE__*/React.createElement("div", {
     className: "vr-tabs",
     role: "tablist",
     "aria-label": "\u0420\u0430\u0437\u0434\u0435\u043B\u044B",
@@ -32006,7 +32006,7 @@ function VspPage() {
     title: watch && watch.state === "late" ? "Модель отстаёт с чтением новых отзывов" : "Новые отзывы прочитаны моделью"
   }, /*#__PURE__*/React.createElement("i", {
     "aria-hidden": "true"
-  }), meta && meta.run ? `Данные на ${vDay(meta.run.finished_at)}` : "Загружаю данные"), map && !map.err && map.points_total ? /*#__PURE__*/React.createElement("span", null, "\u0432\u0441\u044F \u0441\u0435\u0442\u044C: ", vN(map.points_total), " ", vPl(map.points_total, "отделение", "отделения", "отделений")) : null, /*#__PURE__*/React.createElement("span", null, access), /*#__PURE__*/React.createElement("span", {
+  }), meta && meta.run ? `Данные на ${vDay(meta.run.finished_at)}` : "Загружаю данные"), map && !map.err && map.points_total ? /*#__PURE__*/React.createElement("span", null, "\u0432\u0441\u044F \u0441\u0435\u0442\u044C: ", vN(map.points_total), " ", vPl(map.points_total, "отделение", "отделения", "отделений")) : null, access && /*#__PURE__*/React.createElement("span", null, access), /*#__PURE__*/React.createElement("span", {
     className: "sp"
   }), /*#__PURE__*/React.createElement("button", {
     className: "btn btn-ghost vsm vr-mailbtn" + (mailIsOn ? " on" : ""),
@@ -39711,7 +39711,8 @@ const PU_VSP_DID = [["dossier", "досье"], ["wave", "способы"], ["hot
 const PU_VSP_HOW = {
   owner: "владелец",
   login: "по логину",
-  unit: "по подразделению"
+  unit: "по подразделению",
+  all: "открыт всем"
 };
 const puMin = m => {
   m = +m || 0;
@@ -39757,16 +39758,49 @@ function PuVspAccess({
   const qq = q.trim().toLowerCase();
   const sug = qq.length >= 2 ? rest.filter(r => (r.name || "").toLowerCase().includes(qq) || (r.login || "").toLowerCase().includes(qq)).slice(0, 7) : [];
   const s = d.summary || {};
+  const everyone = !!d.open;
+  const setAll = v => save({
+    open: v
+  }, v ? "Раздел открыт всем" : "Раздел закрыт: доступ только по спискам ниже");
   return /*#__PURE__*/React.createElement(PuCard, {
     id: "pu2-vsp-access",
     span: 12,
     title: "\u041A\u043E\u043C\u0443 \u043E\u0442\u043A\u0440\u044B\u0442 \u0440\u0430\u0437\u0434\u0435\u043B",
     meta: d.roster ? "меняется сразу, без перезапуска" : "штат не загружен — доступ только по логинам"
-  }, /*#__PURE__*/React.createElement("h3", {
-    className: "pu2-subh",
-    style: {
-      marginTop: 4
-    }
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "pu2-vs-units",
+    role: "group",
+    "aria-label": "\u041E\u0442\u043A\u0440\u044B\u0442 \u0432\u0441\u0435\u043C"
+  }, /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "pu2-vs-unit" + (everyone ? " on" : ""),
+    disabled: busy,
+    "aria-pressed": everyone,
+    onClick: () => everyone ? setAsk({
+      all: true
+    }) : setAll(true),
+    "data-tip": everyone ? "Нажмите, чтобы закрыть раздел: останутся списки ниже" : "Нажмите, чтобы открыть раздел всем, кто входит в AuditLens"
+  }, /*#__PURE__*/React.createElement("span", null, /*#__PURE__*/React.createElement("b", null, "\u0412\u0441\u0435\u043C, \u043A\u0442\u043E \u0432\u0445\u043E\u0434\u0438\u0442 \u0432 AuditLens"), /*#__PURE__*/React.createElement("small", null, everyone ? "раздел открыт всем; списки ниже сейчас не действуют" : "раздел открыт только по спискам ниже")), /*#__PURE__*/React.createElement("span", {
+    className: "pu2-tgl" + (everyone ? " on" : ""),
+    "aria-hidden": "true"
+  }))), ask && ask.all && /*#__PURE__*/React.createElement("div", {
+    className: "pu2-vs-ask",
+    role: "alertdialog",
+    "aria-label": "\u041F\u043E\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0435\u043D\u0438\u0435"
+  }, /*#__PURE__*/React.createElement("span", null, "\u0417\u0430\u043A\u0440\u044B\u0442\u044C \u0440\u0430\u0437\u0434\u0435\u043B \u0434\u043B\u044F \u0432\u0441\u0435\u0445, \u043A\u043E\u0433\u043E \u043D\u0435\u0442 \u0432 \u0441\u043F\u0438\u0441\u043A\u0430\u0445 \u043D\u0438\u0436\u0435? \u041E\u043D \u043F\u0440\u043E\u043F\u0430\u0434\u0451\u0442 \u0438\u0437 \u043C\u0435\u043D\u044E \u0443 \u043E\u0441\u0442\u0430\u043B\u044C\u043D\u044B\u0445."), /*#__PURE__*/React.createElement("span", {
+    className: "pu2-sp"
+  }), /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "btn btn-sm btn-ghost",
+    disabled: busy,
+    onClick: () => setAsk(null)
+  }, "\u041E\u0442\u043C\u0435\u043D\u0430"), /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "btn btn-sm btn-primary",
+    disabled: busy,
+    onClick: () => setAll(false)
+  }, busy ? "Сохраняю…" : "Закрыть")), /*#__PURE__*/React.createElement("h3", {
+    className: "pu2-subh"
   }, "\u041F\u043E\u0434\u0440\u0430\u0437\u0434\u0435\u043B\u0435\u043D\u0438\u044F \u0446\u0435\u043B\u0438\u043A\u043E\u043C"), units.length ? /*#__PURE__*/React.createElement("div", {
     className: "pu2-vs-units",
     role: "group",
@@ -39782,7 +39816,7 @@ function PuVspAccess({
   }, /*#__PURE__*/React.createElement("span", null, /*#__PURE__*/React.createElement("b", null, u.name), /*#__PURE__*/React.createElement("small", null, puNum(u.head), " \u0432 \u0448\u0442\u0430\u0442\u0435 \xB7 \u0437\u0430\u0445\u043E\u0434\u0438\u043B\u0438 \u0432 AuditLens ", puNum(u.accounts))), /*#__PURE__*/React.createElement("span", {
     className: "pu2-tgl" + (u.open ? " on" : ""),
     "aria-hidden": "true"
-  })))) : /*#__PURE__*/React.createElement(PuEmpty, null, "\u0428\u0442\u0430\u0442 \u043D\u0435 \u0437\u0430\u0433\u0440\u0443\u0436\u0435\u043D: \u0437\u0430\u0433\u0440\u0443\u0437\u0438\u0442\u0435 \u043A\u0430\u0434\u0440\u043E\u0432\u0443\u044E \u0432\u044B\u0433\u0440\u0443\u0437\u043A\u0443 \u0432 \u0440\u0430\u0437\u0434\u0435\u043B\u0435 \xAB\u0418\u0442\u043E\u0433\u0438\xBB \u2014 \u0442\u043E\u0433\u0434\u0430 \u0440\u0430\u0437\u0434\u0435\u043B \u043C\u043E\u0436\u043D\u043E \u0431\u0443\u0434\u0435\u0442 \u043E\u0442\u043A\u0440\u044B\u0432\u0430\u0442\u044C \u043F\u043E\u0434\u0440\u0430\u0437\u0434\u0435\u043B\u0435\u043D\u0438\u044F\u043C\u0438."), ask && /*#__PURE__*/React.createElement("div", {
+  })))) : /*#__PURE__*/React.createElement(PuEmpty, null, "\u0428\u0442\u0430\u0442 \u043D\u0435 \u0437\u0430\u0433\u0440\u0443\u0436\u0435\u043D: \u0437\u0430\u0433\u0440\u0443\u0437\u0438\u0442\u0435 \u043A\u0430\u0434\u0440\u043E\u0432\u0443\u044E \u0432\u044B\u0433\u0440\u0443\u0437\u043A\u0443 \u0432 \u0440\u0430\u0437\u0434\u0435\u043B\u0435 \xAB\u0418\u0442\u043E\u0433\u0438\xBB \u2014 \u0442\u043E\u0433\u0434\u0430 \u0440\u0430\u0437\u0434\u0435\u043B \u043C\u043E\u0436\u043D\u043E \u0431\u0443\u0434\u0435\u0442 \u043E\u0442\u043A\u0440\u044B\u0432\u0430\u0442\u044C \u043F\u043E\u0434\u0440\u0430\u0437\u0434\u0435\u043B\u0435\u043D\u0438\u044F\u043C\u0438."), ask && !ask.all && /*#__PURE__*/React.createElement("div", {
     className: "pu2-vs-ask",
     role: "alertdialog",
     "aria-label": "\u041F\u043E\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0435\u043D\u0438\u0435"
@@ -39923,14 +39957,14 @@ function PuVspSec() {
   }, /*#__PURE__*/React.createElement(PuKpi, {
     label: "\u0420\u0430\u0437\u0434\u0435\u043B \u043E\u0442\u043A\u0440\u044B\u0442",
     icon: "user",
-    value: puNum((+s.staff || 0) + (+s.extra || 0)),
-    unit: " \u0447\u0435\u043B.",
-    sub: openUnits.length ? `${openUnits.join(", ")}${s.extra ? ` · по логину ещё ${puNum(s.extra)}` : ""}` : s.extra ? `по логину — ${puNum(s.extra)}` : "пока только вам",
+    value: d.open ? "всем" : puNum((+s.staff || 0) + (+s.extra || 0)),
+    unit: d.open ? "" : " чел.",
+    sub: d.open ? `всем, кто входит в AuditLens: сейчас ${puNum(s.with_access)} ${plural(s.with_access, "человек", "человека", "человек")}` : openUnits.length ? `${openUnits.join(", ")}${s.extra ? ` · по логину ещё ${puNum(s.extra)}` : ""}` : s.extra ? `по логину — ${puNum(s.extra)}` : "пока только вам",
     tip: "\u0412\u0441\u0435 \u0440\u0430\u0431\u043E\u0442\u0430\u044E\u0449\u0438\u0435 \u0441\u043E\u0442\u0440\u0443\u0434\u043D\u0438\u043A\u0438 \u043E\u0442\u043A\u0440\u044B\u0442\u044B\u0445 \u043F\u043E\u0434\u0440\u0430\u0437\u0434\u0435\u043B\u0435\u043D\u0438\u0439 \u0438 \u0442\u0435, \u043A\u043E\u043C\u0443 \u0440\u0430\u0437\u0434\u0435\u043B \u043E\u0442\u043A\u0440\u044B\u0442 \u043F\u043E \u043B\u043E\u0433\u0438\u043D\u0443 \u0441\u0432\u0435\u0440\u0445 \u043D\u0438\u0445"
   }), /*#__PURE__*/React.createElement(PuKpi, {
     label: "\u0417\u0430\u0445\u043E\u0434\u0438\u043B\u0438 \u0432 AuditLens",
-    value: /*#__PURE__*/React.createElement(React.Fragment, null, puNum((+s.accounts || 0) + (+s.extra || 0)), /*#__PURE__*/React.createElement("small", null, " \u0438\u0437 ", puNum((+s.staff || 0) + (+s.extra || 0)))),
-    sub: s.no_account > 0 ? `${puNum(s.no_account)} ещё ни разу не входили` : "у всех есть учётная запись",
+    value: d.open ? puNum(s.with_access) : /*#__PURE__*/React.createElement(React.Fragment, null, puNum((+s.accounts || 0) + (+s.extra || 0)), /*#__PURE__*/React.createElement("small", null, " \u0438\u0437 ", puNum((+s.staff || 0) + (+s.extra || 0)))),
+    sub: d.open ? "раздел появляется у всех при входе" : s.no_account > 0 ? `${puNum(s.no_account)} ещё ни разу не входили` : "у всех есть учётная запись",
     tip: "\u0421\u043A\u043E\u043B\u044C\u043A\u043E \u043B\u044E\u0434\u0435\u0439 \u0441 \u0434\u043E\u0441\u0442\u0443\u043F\u043E\u043C \u0443\u0436\u0435 \u0432\u0445\u043E\u0434\u0438\u043B\u0438 \u0432 AuditLens: \u0440\u0430\u0437\u0434\u0435\u043B \u043F\u043E\u044F\u0432\u043B\u044F\u0435\u0442\u0441\u044F \u043F\u0440\u0438 \u043F\u0435\u0440\u0432\u043E\u043C \u0432\u0445\u043E\u0434\u0435"
   }), /*#__PURE__*/React.createElement(PuKpi, {
     label: "\u041E\u0442\u043A\u0440\u044B\u0432\u0430\u043B\u0438 \u0440\u0430\u0437\u0434\u0435\u043B",
