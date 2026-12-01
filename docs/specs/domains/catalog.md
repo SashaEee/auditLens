@@ -1,0 +1,27 @@
+# Каталог находок
+
+Домен: `domain:catalog`; сценарий: `flow:catalog`.
+
+## Назначение и вход
+
+Каталог находок: опорный сценарий для проверки изменений. Вход: HTTP GET /api/loophole/records.
+
+## Правило
+
+Проверять права на сервере; сохранять маскирование персональных данных.
+
+## Шаги и точки проверки
+
+Строки ниже показывают ключевые точки сценария, а не гарантированную последовательность вызовов для всех веток.
+
+- **Обрабатывает запрос списка записей.** [`src/bank_audit/loophole/web.py:396`](../../../src/bank_audit/loophole/web.py#L396); Graphify: `src_bank_audit_loophole_web_list_records`; Understand: `step:catalog:stage-1`.
+
+- **Читает сохранённые записи каталога.** [`src/bank_audit/loophole/repository.py:293`](../../../src/bank_audit/loophole/repository.py#L293); Graphify: `src_bank_audit_loophole_repository_list_records`; Understand: `step:catalog:stage-2`.
+
+- **Проверяет доступ к разделу.** [`src/bank_audit/loophole/authorization.py:121`](../../../src/bank_audit/loophole/authorization.py#L121); Graphify: `src_bank_audit_loophole_authorization_require_member`; Understand: `step:catalog:stage-3`.
+
+- **Маскирует персональные данные в предусмотренных путях.** [`src/bank_audit/loophole/pii_mask.py:120`](../../../src/bank_audit/loophole/pii_mask.py#L120); Graphify: `src_bank_audit_loophole_pii_mask_mask`; Understand: `step:catalog:stage-4`.
+
+## Ограничения и проверка
+
+Паспорт ограничен доступом к каталогу и хранением; не описывает автоматизацию исследований.

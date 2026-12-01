@@ -1,0 +1,7 @@
+# сборки и вендорный код: шум для графа
+src/bank_audit/web/static/vendor/
+src/bank_audit/web/static/app.js
+src/bank_audit/loophole/static/loophole.js
+uv.lock
+MAPTMP.txt
+.ua/
