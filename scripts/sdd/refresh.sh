@@ -26,9 +26,11 @@ inputs['batchImportData'] = json.loads((root / 'import-map.json').read_text())['
 (root / 'structure-in.json').write_text(json.dumps(inputs))
 PY
 node "$skill/extract-structure.mjs" "$scratch/structure-in.json" "$scratch/structure.json"
+python3 scripts/sdd/overlay.py restore-graphify
 graphify update . --force
 python3 scripts/sdd/build_ua.py
 python3 scripts/sdd/build_domains.py "$@"
+python3 scripts/sdd/overlay.py apply
 node --input-type=module - "$ua" <<'JS'
 import fs from 'node:fs';
 import {pathToFileURL} from 'node:url';
