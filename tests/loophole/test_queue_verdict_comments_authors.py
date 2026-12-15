@@ -22,7 +22,8 @@ test_db_schema_048.py).
 - legacy-перезапись до 068   → test_update_verdict_freeze_is_idempotent_for_legacy_records,
                                test_classifier_source_falls_back_to_verdict_reason
 - модалка из каталога        → test_modal_block_hidden_without_decisions_field
-- не-эксперт                 → test_queue_endpoint_keeps_expert_gate
+- не-эксперт                 → test_queue_endpoint_keeps_expert_gate,
+                               test_rejected_queue_endpoint_keeps_expert_gate
 """
 from __future__ import annotations
 
@@ -417,6 +418,20 @@ def test_queue_endpoint_keeps_expert_gate():
     body = _norm(endpoint.group(1))
     gate = body.index(_norm("authorization.require_role(user_id, authorization.ROLE_CCKS_EXPERT"))
     assert gate < body.index(_norm("repo.list_verification_queue("))
+    assert _norm('return {"records": records, "count": len(records), "total": total}') in body
+
+
+def test_rejected_queue_endpoint_keeps_expert_gate():
+    """Вкладка «Отклонено ЦК»: GET /queue/rejected — fail-closed за той же ролью
+    ccks_expert, что GET /queue; граница роли встречается раньше обращения
+    к репозиторию; ответ — {records, count, total}."""
+    endpoint = re.search(r'@router\.get\("/queue/rejected"\)(.*?)(?=@router\.|\Z)',
+                         _web(), re.DOTALL)
+    assert endpoint, "не найден эндпоинт GET /queue/rejected"
+    body = _norm(endpoint.group(1))
+    gate = body.index(_norm("authorization.require_role(user_id, authorization.ROLE_CCKS_EXPERT"))
+    assert gate < body.index(_norm("repo.list_rejected_queue("))
+    assert gate < body.index(_norm("repo.count_rejected_queue("))
     assert _norm('return {"records": records, "count": len(records), "total": total}') in body
 
 

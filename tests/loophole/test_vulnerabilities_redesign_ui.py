@@ -52,7 +52,7 @@ RECORDS = [
 SUMMARY = {
     "totals": {"total": 78616, "vulnerability": 312, "fraud_scheme": 131, "not_confirmed": 78173,
                "awaiting": 291, "awaiting_vulnerability": 204, "awaiting_fraud_scheme": 87,
-               "new_7d": 38, "new_prev_7d": 29},
+               "new_7d": 38, "new_prev_7d": 29, "rejected": 1},
     "facets": {"types": {"vulnerability": 2, "fraud_scheme": 1, "not_confirmed": 1,
                          "confirmed": 3, "all": 4},
                "awaiting": 2,
@@ -76,7 +76,13 @@ const REVIEWED_SCHEME = Object.assign({}, RECS[1], {
 const DUPLICATE_VULNERABILITY = Object.assign({}, RECS[0], {
   record_id: 6, title: "Копия лазейки с кэшбэком", copy_ids: [1],
 });
+const REJECTED_RECORD = Object.assign({}, RECS[3], {
+  record_id: 7, title: "Отклонённая экспертом запись", classification: "not_confirmed",
+  is_loophole: false, verdict_model: "manual", verdict_confidence: 1.0, awaiting: false, reviewed: true,
+  copy_ids: [], classified_at: "2026-09-26T10:00:00+03:00",
+});
 const QUEUE_ROWS = RECS.concat([REVIEWED_SCHEME], window.__cfg.rich ? [DUPLICATE_VULNERABILITY] : []);
+const ALL_ROWS = QUEUE_ROWS.concat([REJECTED_RECORD]);
 const J = (v, s = 200) => new Response(JSON.stringify(v), {status: s, headers: {"Content-Type": "application/json"}});
 const SSE = events => new Response(events.map(([n, d]) => "event: " + n + "\ndata: " + JSON.stringify(d)).join("\n\n") + "\n\n",
   {status: 200, headers: {"Content-Type": "text/event-stream"}});
@@ -91,7 +97,8 @@ window.fetch = async (input, init = {}) => {
   if (url.endsWith("/contexts")) {
     if (cfg.authz === "deny") return J({detail: "no"}, 403);
     if (cfg.authz === "error") throw new TypeError("network");
-    return J({contexts: cfg.contexts, capabilities: {can_mark_verdict: cfg.contexts.some(c => c.id === "queue")}});
+    const canMark = cfg.canMark != null ? cfg.canMark : cfg.contexts.some(c => c.id === "queue");
+    return J({contexts: cfg.contexts, capabilities: {can_mark_verdict: canMark}});
   }
   if (url.endsWith("/banks")) return J({banks: ["sber", "sberbank", "vtb"]});
   if (url.includes("/catalog/summary")) return J(SUMMARY);
@@ -109,7 +116,7 @@ window.fetch = async (input, init = {}) => {
   }
   let m = url.match(/\/records\/(\d+)\/content/);
   if (m) {
-    const r = QUEUE_ROWS.find(x => x.record_id === +m[1]) || Object.assign({}, RECS[0], {record_id: +m[1]});
+    const r = ALL_ROWS.find(x => x.record_id === +m[1]) || Object.assign({}, RECS[0], {record_id: +m[1]});
     const failed = cfg.contentFailed && r.record_id === 2;
     return J(Object.assign({}, r, {raw_text: failed ? null : "Полный текст " + r.title, raw_text_len: failed ? 0 : 900,
       content_status: failed ? "fetch_failed" : r.content_status,
@@ -130,10 +137,20 @@ window.fetch = async (input, init = {}) => {
     "Content-Disposition": 'attachment; filename="AuditLens_uyazvimosti_2026-09-27.xlsx"'}});
   if (url.endsWith("/api/cases") && method === "GET") return J({cases: [{case_id: 7, title: "СБП и кэшбэк", items: 2}]});
   if (/\/api\/cases\/\d+\/items/.test(url)) return J({item_id: 1});
+  if (url.includes("/queue/rejected")) {
+    if (cfg.rejectedFails === "network") throw new TypeError("Failed to fetch");
+    if (cfg.rejectedFails) return J({detail: "boom"}, cfg.rejectedFails);
+    if (cfg.rejectedDenied || window.__rejectQueue) return J({detail: "no"}, 403);
+    if (cfg.rejectedEmpty) return J({records: [], count: 0, total: 0});
+    const rows = ALL_ROWS.filter(r => r.verdict_model === "manual" && r.classification === "not_confirmed")
+      .map(r => Object.assign({}, r, {decisions: [], reviewed_at: r.classified_at}));
+    return J({records: rows, count: rows.length, total: rows.length});
+  }
   if (url.includes("/queue")) {
+    if (cfg.slowQueue) await new Promise(resolve => setTimeout(resolve, 600));
     const q = new URLSearchParams(url.split("?")[1] || "");
     const history = q.get("history") === "true", cls = q.get("classification");
-    const rows = QUEUE_ROWS.filter(r => (history ? r.reviewed : r.awaiting)
+    const rows = ALL_ROWS.filter(r => (history ? r.reviewed : r.awaiting)
       && (!cls || cls === "all" || r.classification === cls))
       .map(r => Object.assign({}, r, {decisions: [],
         reviewed_at: r.record_id === 3 ? "2026-09-25T10:00:00+03:00" : (r.classified_at || r.collected_at)}));
@@ -143,7 +160,7 @@ window.fetch = async (input, init = {}) => {
   if (url.endsWith("/records/verdict")) {
     const updated = [];
     (body.record_ids || []).forEach(id => {
-      const r = QUEUE_ROWS.find(x => x.record_id === id);
+      const r = ALL_ROWS.find(x => x.record_id === id);
       if (!r) return;
       const previous = r.classification;
       Object.assign(r, {classification: body.classification,
@@ -243,9 +260,9 @@ def test_head_tabs_and_access_follow_server_contexts(browser):
     page = _open(browser)
     expect(page.get_by_role("heading", name="Аудит уязвимостей", level=1)).to_be_visible()
     tabs = page.get_by_role("tab")
-    expect(tabs).to_have_count(4)
+    expect(tabs).to_have_count(5)
     assert [t.inner_text().split("\n")[0].strip() for t in tabs.all()] == [
-        "База", "Исследовать", "Очередь лазеек", "Очередь схем",
+        "База", "Исследовать", "Очередь лазеек", "Очередь схем", "Отклонено ЦК",
     ]
     expect(page.get_by_role("button", name="Доступ")).to_be_visible()
     expect(page.get_by_role("tab", name="Добавить источник")).to_have_count(0)
@@ -557,6 +574,155 @@ def test_history_verdict_correction_appends_to_the_full_decision_journal(browser
         "record_ids": [3], "classification": "fraud_scheme",
         "comment": "Корректировка: подтверждена схема обмана", "source": "history",
     }
+    page.close()
+
+
+
+# ── Отклонено ЦК ───────────────────────────────────────────────────────────
+
+def _open_rejected(browser, **cfg):
+    page = _open(browser, **cfg)
+    page.get_by_role("tab", name="Отклонено ЦК").click()
+    page.locator("#lp-panel-queue_rejected").wait_for(state="visible")
+    return page
+
+
+def test_rejected_tab_loads_only_rejected_queue_and_ignores_late_answers(browser):
+    """Открытие вкладки — ровно один /queue/rejected?sort=new без параметров типа и
+    истории; поздний ответ другой вкладки не попадает в список; без «Истории»."""
+    page = _open(browser, slowQueue=True)
+    page.get_by_role("tab", name="Очередь лазеек").click()          # медленный ответ /queue
+    page.get_by_role("tab", name="Отклонено ЦК").click()           # быстрый /queue/rejected
+    panel = page.locator("#lp-panel-queue_rejected")
+    expect(panel.locator(".lp-qi")).to_have_count(1)
+    expect(panel.locator(".lp-qi")).to_contain_text("Отклонённая экспертом запись")
+    page.wait_for_timeout(900)                                         # медленный /queue пришёл позже
+    expect(panel.locator(".lp-qi")).to_have_count(1)
+    expect(panel).not_to_contain_text("Кэшбэк за переводы")
+    rejected = _calls(page, r"/queue/rejected\?")
+    assert len(rejected) == 1 and rejected[0]["url"].endswith("/queue/rejected?sort=new")
+    assert "classification" not in rejected[0]["url"] and "history" not in rejected[0]["url"]
+    expect(panel.locator(".lp-qh1")).to_contain_text("Отклонено ЦК КС")
+    expect(panel.locator(".lp-qh1").locator("button")).to_have_count(0)   # без переключателя «История»
+    expect(panel.locator(".lp-qi-m")).to_contain_text("проверено")
+    expect(panel.locator(".lp-qi-m .lp-tnum")).to_have_count(0)         # без вероятности
+    expect(page.get_by_role("tab", name="Отклонено ЦК")).to_contain_text("1")  # счётчик totals.rejected
+    assert not page._lp_errors
+    page.close()
+
+
+def test_rejected_queue_states_empty_error_and_denied(browser):
+    """Пустая выборка — «Нет отклонённых записей» без списка и без «Истории»; сбой
+    /queue/rejected — поверхность ошибки с «Повторить»; отказ после открытия вкладки —
+    fail-closed экран без записей и без запросов карточек."""
+    empty = _open(browser, rejectedEmpty=True)
+    empty.get_by_role("tab", name="Отклонено ЦК").click()
+    panel = empty.locator("#lp-panel-queue_rejected")
+    expect(panel).to_contain_text("Нет отклонённых записей")
+    expect(panel).to_contain_text("эксперт ЦК КС отметит пост")
+    expect(panel.locator(".lp-qi")).to_have_count(0)
+    expect(panel.get_by_role("button", name="История")).to_have_count(0)
+    empty.close()
+
+    for fails in (500, "network"):
+        broken = _open(browser, rejectedFails=fails)
+        broken.get_by_role("tab", name="Отклонено ЦК").click()
+        panel = broken.locator("#lp-panel-queue_rejected")
+        alert = panel.get_by_role("alert")
+        expect(alert).to_contain_text("Не удалось загрузить отклонённые записи")
+        expect(alert.get_by_role("button", name="Повторить")).to_be_visible()
+        expect(panel).not_to_contain_text("Нет отклонённых записей")
+        broken.close()
+
+    denied = _open(browser)
+    denied.get_by_role("tab", name="Отклонено ЦК").click()
+    expect(denied.locator("#lp-panel-queue_rejected .lp-qi")).to_have_count(1)
+    denied.evaluate("window.__rejectQueue = true")                   # роль отозвана после открытия
+    denied.get_by_role("tab", name="Очередь лазеек").click()
+    denied.get_by_role("tab", name="Отклонено ЦК").click()
+    heading = denied.get_by_role("heading", name="Нет доступа к очереди верификации")
+    expect(heading).to_be_visible()
+    panel = denied.locator("#lp-panel-queue_rejected")
+    expect(panel.locator(".lp-qi")).to_have_count(0)
+    expect(panel.locator(".lp-qcard")).to_have_count(0)
+    content_calls = len(_calls(denied, r"/records/\d+/content"))
+    denied.wait_for_timeout(300)
+    assert len(_calls(denied, r"/records/\d+/content")) == content_calls   # без запросов карточек
+    denied.close()
+
+
+def test_rejected_card_is_read_only_and_hotkeys_do_not_send_verdict(browser):
+    """Карточка отклонённой записи — только чтение: «Проверено экспертом», без формы
+    решения; 1/2/3 и Ctrl+Enter не отправляют вердикт; без права — без кнопки
+    корректировки, с подсказкой, кто выносит решение."""
+    page = _open(browser)
+    page.get_by_role("tab", name="Отклонено ЦК").click()
+    card = page.locator("#lp-panel-queue_rejected .lp-qcard")
+    expect(card).to_contain_text("Проверено экспертом")
+    expect(card.get_by_role("radiogroup", name="Решение")).to_have_count(0)
+    expect(card.get_by_role("button", name="Сохранить решение")).to_have_count(0)
+    expect(card.get_by_role("button", name="Скорректировать вердикт")).to_be_visible()
+    for key in ("1", "2", "3", "Control+Enter", "Meta+Enter"):
+        page.keyboard.press(key)
+    page.wait_for_timeout(300)
+    assert _calls(page, r"/records/verdict", "POST") == []
+    page.close()
+
+    readonly = _open(browser, canMark=False)
+    readonly.get_by_role("tab", name="Отклонено ЦК").click()
+    panel = readonly.locator("#lp-panel-queue_rejected")
+    expect(panel.get_by_role("button", name="Скорректировать вердикт")).to_have_count(0)
+    expect(panel).to_contain_text("Решение выносит эксперт ЦК КС.")
+    expect(panel.get_by_role("radiogroup", name="Решение")).to_have_count(0)
+    readonly.close()
+
+
+def test_rejected_correction_sends_history_source_and_returns_record_to_findings(browser):
+    """Корректировка из отклонённой очереди: без комментария диалог не отправляет;
+    с комментарием — POST с source=history, повторные /queue/rejected и /catalog/summary;
+    возврат в «Очередь лазеек» — ожидающие с history=false, запись — в истории находок."""
+    page = _open(browser)
+    page.get_by_role("tab", name="Отклонено ЦК").click()
+    page.get_by_role("button", name="Скорректировать вердикт").click()
+    dialog = page.get_by_role("dialog", name="Изменить вердикт")
+    dialog.get_by_role("radio", name="Уязвимость").click()
+    expect(dialog.get_by_role("button", name="Сохранить")).to_be_disabled()   # без комментария
+    assert _calls(page, r"/records/verdict", "POST") == []
+    dialog.get_by_label("Комментарий эксперта").fill("Механизм подтверждён повторно")
+    dialog.get_by_role("button", name="Сохранить").click()
+    expect(dialog).to_have_count(0)
+    assert _calls(page, r"/records/verdict", "POST")[-1]["body"] == {
+        "record_ids": [7], "classification": "vulnerability",
+        "comment": "Механизм подтверждён повторно", "source": "history",
+    }
+    expect(page.locator("#lp-panel-queue_rejected")).to_contain_text("Нет отклонённых записей")
+    assert len(_calls(page, r"/queue/rejected\?")) == 2            # загрузка и перечитывание
+    assert len(_calls(page, r"/catalog/summary")) >= 2
+
+    page.get_by_role("tab", name="Очередь лазеек").click()
+    back = _calls(page, r"/queue\?")[-1]["url"]
+    assert "classification=vulnerability" in back and "history=false" in back and "sort=old" in back
+    expect(page.locator(".lp-qi")).not_to_contain_text("Отклонённая экспертом запись")
+    page.get_by_role("button", name="История проверенных записей").click()
+    expect(page.locator("#lp-qi-7")).to_contain_text("Отклонённая экспертом запись")
+    page.close()
+
+
+def test_rejected_tab_keeps_history_mode_of_other_queues(browser):
+    """История «Очереди схем» → «Отклонено ЦК» → «Очередь схем»: отклонённая очередь
+    без «Истории», а «Очередь схем» возвращается в режим истории."""
+    page = _open(browser)
+    page.get_by_role("tab", name="Очередь схем").click()
+    page.get_by_role("button", name="История проверенных записей").click()
+    expect(page.locator(".lp-qh1")).to_contain_text("Проверено ЦК КС")
+    page.get_by_role("tab", name="Отклонено ЦК").click()
+    expect(page.locator("#lp-panel-queue_rejected .lp-qi")).to_have_count(1)
+    expect(page.get_by_role("button", name="История проверенных записей")).to_have_count(0)
+    page.get_by_role("tab", name="Очередь схем").click()
+    expect(page.locator(".lp-qh1")).to_contain_text("Проверено ЦК КС")
+    last = _calls(page, r"/queue\?")[-1]["url"]
+    assert "classification=fraud_scheme" in last and "history=true" in last
+    assert _calls(page, r"/queue/rejected\?")[-1]["url"].endswith("/queue/rejected?sort=new")
     page.close()
 
 

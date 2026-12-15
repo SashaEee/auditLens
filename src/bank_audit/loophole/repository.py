@@ -411,6 +411,16 @@ _AWAITING_SQL = (
     "(record.is_loophole = TRUE "
     "AND (record.verdict_model IS NULL OR record.verdict_model <> 'manual'))"
 )
+# Отклонено сотрудником ЦК КС — текущий ручной вердикт «не подтверждено»
+# (не «когда-либо отклонялась»): запись в очереди, пока последний ручной вердикт —
+# not_confirmed; после корректировки уходит в историю нового типа. Модельные
+# not_confirmed без участия человека сюда не входят. Тип записи выводится через
+# _RECORD_TYPE_SQL, поэтому legacy-строки без classification, но с is_loophole = FALSE
+# и ручным вердиктом тоже попадают в выборку. Используется выдачей, подсчётом total
+# и счётчиком сводки (catalog_summary) — как _AWAITING_SQL у действующей очереди.
+_REJECTED_SQL = (
+    f"({_RECORD_TYPE_SQL} = 'not_confirmed' AND record.verdict_model = 'manual')"
+)
 # Решение эксперта принято ручным вердиктом (POST /records/verdict).
 _REVIEWED_SQL = "(record.verdict_model = 'manual')"
 # Решение ЦК КС по снимку исследования (append-only, миграция 049).
@@ -738,7 +748,8 @@ def catalog_summary(
     """Сводка вкладки «Уязвимости».
 
     ``totals`` — карточки над базой, по всей базе без фильтров: сколько записей,
-    сколько ждут решения эксперта, уязвимостей и схем, новых находок за неделю.
+    сколько ждут решения эксперта, уязвимостей и схем, новых находок за неделю,
+    сколько отклонено сотрудником ЦК КС (``rejected`` — цифра вкладки «Отклонено ЦК»).
     ``facets`` — счётчики фильтров по текущему срезу: каждый счётчик считается
     без собственного измерения (типы — без фильтра типа, банки — без фильтра
     банков, «ждут проверки» — без фильтра проверки), как в «Отзывах».
@@ -764,6 +775,7 @@ def catalog_summary(
                 "THEN 1 ELSE 0 END) AS awaiting_vulnerability, "
                 f"SUM(CASE WHEN {_AWAITING_SQL} AND {_RECORD_TYPE_SQL} = 'fraud_scheme' "
                 "THEN 1 ELSE 0 END) AS awaiting_fraud_scheme, "
+                f"SUM(CASE WHEN {_REJECTED_SQL} THEN 1 ELSE 0 END) AS rejected, "
                 f"SUM(CASE WHEN {_POSITIVE_SQL} AND record.published_at >= :since7 "
                 "THEN 1 ELSE 0 END) AS new_7d, "
                 f"SUM(CASE WHEN {_POSITIVE_SQL} AND record.published_at >= :since14 "
@@ -1366,6 +1378,13 @@ _QUEUE_HISTORY_SORTS = {
     "new": f"{_QUEUE_REVIEWED_AT_SQL} DESC, record_id DESC",
     "old": f"{_QUEUE_REVIEWED_AT_SQL} ASC, record_id ASC",
 }
+# Отклонённая очередь — по дате ручного вердикта: для него classified_at — время
+# решения (update_verdict ставит CURRENT_TIMESTAMP), тяжёлый _QUEUE_REVIEWED_AT_SQL
+# (нужен только для решений по снимкам) не требуется.
+_REJECTED_SORTS = {
+    "new": "record.classified_at DESC, record.record_id DESC",
+    "old": "record.classified_at ASC, record.record_id ASC",
+}
 _QUEUE_CLASSIFICATIONS = {"all", "vulnerability", "fraud_scheme"}
 
 
@@ -1432,6 +1451,53 @@ def count_verification_queue(
     with _session(session) as s:
         return int(s.execute(
             text(f"SELECT COUNT(*) FROM {schema.T_RECORD} AS record {where}"), params,
+        ).scalar_one())
+
+
+def list_rejected_queue(
+    *, limit: int = 500, sort: str = "new", session=None,
+) -> list[dict]:
+    """Записи, отклонённые сотрудником ЦК КС, — очередь вкладки «Отклонено ЦК».
+
+    Правило выборки — _REJECTED_SQL (ручной вердикт «не подтверждено»); вызывается
+    только после server-side проверки роли ccks_expert. Порядок — по дате ручного
+    вердикта (classified_at): new — сначала свежие, old — сначала старые; неизвестный
+    sort — ValueError. Состав выдачи — как у истории очереди: те же колонки без
+    raw_text, reviewed_at = classified_at, decisions одним батч-запросом, copy_ids
+    внутри среза, bank_inferred как bool.
+    """
+    if sort not in _REJECTED_SORTS:
+        raise ValueError(f"unknown rejected queue sort: {sort}")
+    with _session(session) as s:
+        sql = (
+            "SELECT record_id, title, url, snippet, domain, trust_score, "
+            "bank_slug, keyword, verdict_confidence, verdict_reason, status, "
+            "published_at, collected_at, classified_at, classifier_verdict_reason, "
+            "classification, is_loophole, verdict_model, summary, content_status, "
+            "headline, summary_doubt, bank_inferred, "
+            "record.classified_at AS reviewed_at "
+            f"FROM {schema.T_RECORD} AS record "
+            f"WHERE {_REJECTED_SQL} "
+            f"ORDER BY {_REJECTED_SORTS[sort]} LIMIT :limit"
+        )
+        records = [dict(r) for r in s.execute(text(sql), {"limit": limit}).mappings().all()]
+        decisions = _verification_decisions_by_record(
+            [rec["record_id"] for rec in records], session=s,
+        )
+        # Копии — внутри выбранного среза, как у действующей очереди.
+        copies = _group_copies((rec["record_id"], rec.get("snippet")) for rec in records)
+        for rec in records:
+            rec["decisions"] = decisions.get(rec["record_id"], [])
+            rec["bank_inferred"] = bool(rec.get("bank_inferred"))
+            rec["copy_ids"] = copies.get(rec["record_id"], [])
+        return records
+
+
+def count_rejected_queue(*, session=None) -> int:
+    """Сколько записей отклонено сотрудником ЦК КС — без лимита выдачи."""
+    with _session(session) as s:
+        return int(s.execute(
+            text(f"SELECT COUNT(*) FROM {schema.T_RECORD} AS record WHERE {_REJECTED_SQL}"),
         ).scalar_one())
 
 

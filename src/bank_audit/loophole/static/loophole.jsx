@@ -554,10 +554,20 @@ function LoopholeApp() {
   const [queueError, setQueueError] = useState(false);
   const [queueTotal, setQueueTotal] = useState(0);        // записи текущего среза без лимита
   const [queueHistory, setQueueHistory] = useState(false);
+  // Отклонённая очередь («Отклонено ЦК») — третье представление очереди: тот же список
+  // и карточка, выборка /queue/rejected, только чтение.
+  const [queueRejected, setQueueRejected] = useState(false);
   const queueSortRef = useRef("old");                   // порядок очереди для loadQueue
-  const queueFilterRef = useRef({classification: "vulnerability", history: false});
+  // Свой порядок отклонённой очереди («сначала новые» по умолчанию) — отдельно от
+  // ожидающих/истории: заход в неё и возврат не меняют порядок остальных очередей.
+  const rejectedSortRef = useRef("new");
+  // refs — потому что loadQueue (useCallback без зависимостей) не видит актуального view.
+  const queueFilterRef = useRef({classification: "vulnerability", history: false, rejected: false});
   const queueRequestRef = useRef(0);
-  const isQueueView = view === "queue" || view === "queue_schemes";
+  const isQueueView = view === "queue" || view === "queue_schemes" || view === "queue_rejected";
+  // Режим «только чтение» — история очереди или отклонённая очередь: без формы решения,
+  // клавиш 1/2/3 и ⌘Enter; «Скорректировать вердикт» — при canMarkVerdict.
+  const queueReadOnly = queueHistory || queueRejected;
   // ── Администрирование (story 1.5): роль ЦК КС и сводный аудит ──
   const [adminDenied, setAdminDenied] = useState(false);
   const [adminLoading, setAdminLoading] = useState(false);
@@ -1073,12 +1083,15 @@ function LoopholeApp() {
     const requestGeneration = ++queueRequestRef.current;
     setQueueLoading(true);
     try {
-      const params = new URLSearchParams({
+      // Отклонённая очередь — отдельный эндпоинт с единственным параметром порядка:
+      // тип записи и режим истории к ней не относятся.
+      const rejected = queueFilterRef.current.rejected;
+      const params = new URLSearchParams(rejected ? {sort: rejectedSortRef.current} : {
         sort: queueSortRef.current,
         classification: queueFilterRef.current.classification,
         history: String(queueFilterRef.current.history),
       });
-      const r = await fetch(`${API}/queue?${params.toString()}`);
+      const r = await fetch(`${API}${rejected ? "/queue/rejected" : "/queue"}?${params.toString()}`);
       if (requestGeneration !== queueRequestRef.current) return;
       if (r.status === 401 || r.status === 403) {
         // Нет роли или роль отозвана: очищаем ранее загруженные защищённые
@@ -1132,12 +1145,24 @@ function LoopholeApp() {
   };
 
   const openContext = (id) => {
-    if (id === "queue" || id === "queue_schemes") {
+    if (id === "queue" || id === "queue_schemes" || id === "queue_rejected") {
       // Маршрут переключаем синхронно при клике: поздний ответ /queue
       // не вырывает вид обратно в очередь, если пользователь уже ушёл
       // в другой контекст (race-фикс ревью 1.4).
+      const rejected = id === "queue_rejected";
       queueFilterRef.current.classification = id === "queue_schemes"
         ? "fraud_scheme" : "vulnerability";
+      queueFilterRef.current.rejected = rejected;
+      // У отклонённой очереди свой порядок, поэтому порядок и режим истории «Очереди
+      // лазеек»/«Очереди схем» переживают заход в неё. Для ожидающих/истории — защитная
+      // нормализация: сервер отвечает 422 на чужой sort.
+      if (!rejected) {
+        const history = queueFilterRef.current.history;
+        const allowed = history ? ["new", "old"] : ["old", "conf"];
+        if (!allowed.includes(queueSortRef.current)) queueSortRef.current = history ? "new" : "old";
+      }
+      setQSort(rejected ? rejectedSortRef.current : queueSortRef.current);
+      setQueueRejected(rejected);
       setQueueRecords([]);
       setQueueTotal(0);
       setQueueSelectedId(null);
@@ -2366,14 +2391,14 @@ function LoopholeApp() {
   // ── Очередь: решение на карточке с отменой в течение 10 секунд ────────────
   // Порядок задаёт сервер (qSort уходит параметром); здесь только прячем
   // записи с решением, которое ещё можно отменить.
-  const queueList = useMemo(() => queueRecords.filter(r => queueHistory || !hiddenQueueIds.has(r.record_id)),
-    [queueRecords, hiddenQueueIds, queueHistory]);
-  const hiddenInQueue = queueHistory ? 0 : queueRecords.length - queueList.length;
+  const queueList = useMemo(() => queueRecords.filter(r => queueReadOnly || !hiddenQueueIds.has(r.record_id)),
+    [queueRecords, hiddenQueueIds, queueReadOnly]);
+  const hiddenInQueue = queueReadOnly ? 0 : queueRecords.length - queueList.length;
   const queueCount = Math.max(queueList.length, queueTotal - hiddenInQueue);
   const pickQueueSort = (value) => {
     if (value === qSort) return;
     setQSort(value);
-    queueSortRef.current = value;
+    if (queueFilterRef.current.rejected) rejectedSortRef.current = value; else queueSortRef.current = value;
     setQueueSelectedId(null);
     loadQueue();
   };
@@ -2410,12 +2435,12 @@ function LoopholeApp() {
   }, []);
 
   // Копии записи, которые ещё ждут решения в очереди.
-  const queueCopies = (rec) => queueHistory ? [] : (rec.copy_ids || []).filter(id =>
+  const queueCopies = (rec) => queueReadOnly ? [] : (rec.copy_ids || []).filter(id =>
     queueRecords.some(q => q.record_id === id) && !hiddenQueueIds.has(id));
 
   const saveDecision = () => {
     const rec = qSel;
-    if (!rec || !canMarkVerdict || queueHistory) return;
+    if (!rec || !canMarkVerdict || queueReadOnly) return;
     const d = draftOf(rec.record_id);
     const comment = (d.comment || "").trim();
     if (!d.cls || !comment) {
@@ -2524,7 +2549,7 @@ function LoopholeApp() {
       if (isQueueView) {
         if (key === "j" || key === "о") { e.preventDefault(); moveQueue(1); }
         else if (key === "k" || key === "л") { e.preventDefault(); moveQueue(-1); }
-        else if (["1", "2", "3"].includes(e.key) && qSel && canMarkVerdict && !queueHistory) {
+        else if (["1", "2", "3"].includes(e.key) && qSel && canMarkVerdict && !queueReadOnly) {
           setDraft(qSel.record_id, {cls: ["vulnerability", "fraud_scheme", "not_confirmed"][Number(e.key) - 1]});
         }
       }
@@ -2575,9 +2600,11 @@ function LoopholeApp() {
 
   // ── Части страницы ──────────────────────────────────────────────────────────
   const TAB_LABELS = {catalog: "База", ai_research: "Исследовать", queue: "Очередь лазеек",
-    queue_schemes: "Очередь схем", sources: "Добавить источник"};
+    queue_schemes: "Очередь схем", queue_rejected: "Отклонено ЦК", sources: "Добавить источник"};
+  // Контекст queue — это три вкладки: «Очередь лазеек», «Очередь схем» и «Отклонено ЦК»
+  // (отклонённая — тоже выборка за ролью эксперта, отдельный эндпоинт).
   const tabContexts = authz.contexts.filter(c => c.id !== "admin").flatMap(c => (
-    c.id === "queue" ? [c, {...c, id: "queue_schemes"}] : [c]
+    c.id === "queue" ? [c, {...c, id: "queue_schemes"}, {...c, id: "queue_rejected"}] : [c]
   ));
 
   const pageHead = (
@@ -2606,7 +2633,8 @@ function LoopholeApp() {
           const active = c.id === view;
           const count = c.id === "catalog" && totals ? totals.total
             : c.id === "queue" && totals ? totals.awaiting_vulnerability
-            : c.id === "queue_schemes" && totals ? totals.awaiting_fraud_scheme : null;
+            : c.id === "queue_schemes" && totals ? totals.awaiting_fraud_scheme
+            : c.id === "queue_rejected" && totals ? totals.rejected : null;
           return (
             <button key={c.id} type="button" role="tab" id={`lp-tab-${c.id}`}
                     aria-selected={active} aria-controls={`lp-panel-${c.id}`}
@@ -2831,7 +2859,7 @@ function LoopholeApp() {
     const kind = recordKind(r);
     const positive = POSITIVE_KINDS.has(kind);
     const manual = r.verdict_model === "manual";
-    const reviewed = r.reviewed === true || manual || (ctx === "queue" && queueHistory);
+    const reviewed = r.reviewed === true || manual || (ctx === "queue" && queueReadOnly);
     const awaiting = !reviewed && (r.awaiting === true || (r.is_loophole === true && !manual));
     const sum = summaries[r.record_id];
     const summaryText = r.summary || (sum && sum.text);
@@ -2960,7 +2988,7 @@ function LoopholeApp() {
             ))}
           </ol>
         </section>
-        {canMarkVerdict && ((ctx === "base" && !awaiting) || (ctx === "queue" && queueHistory)) && (
+        {canMarkVerdict && ((ctx === "base" && !awaiting) || (ctx === "queue" && queueReadOnly)) && (
           <div className="lp-rsec">
             <button type="button" className="lp-btn-text"
                     onClick={() => { setMarkComment("");
@@ -3247,45 +3275,51 @@ function LoopholeApp() {
       ) : queueError ? (
         <section className="lp-card"><div className="lp-state" role="alert">
           <div className="lp-state-ic lp-state-ic-err"><Icon name="alert" size={20} /></div>
-          <p className="lp-state-t">{queueHistory ? "Не удалось загрузить историю проверки" : "Не удалось загрузить очередь верификации"}</p>
+          <p className="lp-state-t">{queueRejected ? "Не удалось загрузить отклонённые записи"
+            : queueHistory ? "Не удалось загрузить историю проверки" : "Не удалось загрузить очередь верификации"}</p>
           <div className="lp-state-a"><button type="button" className="lp-btn lp-btn-primary" onClick={loadQueue}>Повторить</button></div>
         </div></section>
       ) : !queueList.length ? (
         <section className="lp-card"><div className="lp-state">
-          <div className={"lp-state-ic" + (queueHistory ? "" : " lp-state-ic-ok")}>
-            <Icon name={queueHistory ? "hist" : "check"} size={20} /></div>
-          <p className="lp-state-t">{queueHistory ? "История пока пуста"
+          <div className={"lp-state-ic" + (queueReadOnly ? "" : " lp-state-ic-ok")}>
+            <Icon name={queueRejected ? "inbox" : queueHistory ? "hist" : "check"} size={20} /></div>
+          <p className="lp-state-t">{queueRejected ? "Нет отклонённых записей"
+            : queueHistory ? "История пока пуста"
             : view === "queue_schemes" ? "Очередь схем разобрана" : "Очередь лазеек разобрана"}</p>
-          <p className="lp-state-x">{queueHistory
+          <p className="lp-state-x">{queueRejected
+            ? "Записи появятся здесь, когда эксперт ЦК КС отметит пост как «не лазейка и не схема»."
+            : queueHistory
             ? "Проверенные записи этого типа появятся здесь после решения эксперта ЦК КС."
             : "Новые записи появятся после сбора источников и исследований агента."}</p>
           <div className="lp-state-a">
-            <button type="button" className="lp-btn" onClick={toggleQueueHistory}>
-              <Icon name={queueHistory ? "inbox" : "hist"} />{queueHistory ? "К текущей очереди" : "История"}</button>
-            {!queueHistory && <button type="button" className="lp-btn" onClick={() => setView("catalog")}>Открыть базу</button>}
+            {!queueRejected && <button type="button" className="lp-btn" onClick={toggleQueueHistory}>
+              <Icon name={queueHistory ? "inbox" : "hist"} />{queueHistory ? "К текущей очереди" : "История"}</button>}
+            {(queueRejected || !queueHistory) && <button type="button" className="lp-btn" onClick={() => setView("catalog")}>Открыть базу</button>}
           </div>
         </div></section>
       ) : (
         <div className={"lp-qsplit" + (qOpen ? " lp-qsplit-open" : "")}>
-          <section className="lp-card lp-qlist" aria-label={queueHistory ? "Проверенные записи" : "Записи на проверку"}>
+          <section className="lp-card lp-qlist" aria-label={queueRejected ? "Отклонённые записи" : queueHistory ? "Проверенные записи" : "Записи на проверку"}>
             <div className="lp-qhead">
               <div className="lp-qh1">
-                <b>{queueHistory ? "Проверено ЦК КС" : "Ждут решения"}</b>
+                <b>{queueRejected ? "Отклонено ЦК КС" : queueHistory ? "Проверено ЦК КС" : "Ждут решения"}</b>
                 <span className="lp-tnum">{fmtInt(queueCount)}</span>
-                <button type="button" className="lp-icb" aria-pressed={queueHistory}
+                {!queueRejected && <button type="button" className="lp-icb" aria-pressed={queueHistory}
                         aria-label={queueHistory ? "Вернуться к текущей очереди" : "История проверенных записей"}
                         title={queueHistory ? "Текущая очередь" : "История"} onClick={toggleQueueHistory}>
                   <Icon name={queueHistory ? "inbox" : "hist"} />
-                </button>
+                </button>}
               </div>
-              {seg("Порядок", qSort, queueHistory
+              {seg("Порядок", qSort, queueReadOnly
                 ? [["new", "сначала новые"], ["old", "сначала старые"]]
                 : [["old", "сначала старые"], ["conf", "по вероятности"]], pickQueueSort)}
             </div>
             {queueList.map(r => {
               const active = qSel && qSel.record_id === r.record_id;
+              // В режимах «только чтение» подпись — дата решения, а не сбора.
+              const date = queueReadOnly ? (r.reviewed_at || r.classified_at || r.collected_at) : r.collected_at;
               const meta = [knownBank(r.bank_slug),
-                r.collected_at ? `${queueHistory ? "проверено" : "собрано"} ${fmtDay(queueHistory ? (r.reviewed_at || r.classified_at || r.collected_at) : r.collected_at)}` : null]
+                date ? `${queueReadOnly ? "проверено" : "собрано"} ${fmtDay(date)}` : null]
                 .filter(Boolean).join(" · ");
               const copiesHere = queueCopies(r).length;
               return (
@@ -3295,8 +3329,8 @@ function LoopholeApp() {
                   <span className="lp-qi-t">{r.headline || r.title || r.snippet || "Без заголовка"}</span>
                   <span className="lp-qi-m">{meta || "банк и дата не указаны"}
                     <KindBadge kind={recordKind(r)} />
-                    {!queueHistory && pctOf(r.verdict_confidence) != null && <span className="lp-tnum">{pctOf(r.verdict_confidence)}%</span>}
-                    {!queueHistory && r.summary_doubt && <span className="lp-doubt">сомнение</span>}
+                    {!queueReadOnly && pctOf(r.verdict_confidence) != null && <span className="lp-tnum">{pctOf(r.verdict_confidence)}%</span>}
+                    {!queueReadOnly && r.summary_doubt && <span className="lp-doubt">сомнение</span>}
                     {copiesHere > 0 && <span>+{fmtInt(copiesHere)} {lpPlural(copiesHere, "копия", "копии", "копий")}</span>}
                   </span>
                 </button>
@@ -3304,12 +3338,13 @@ function LoopholeApp() {
             })}
           </section>
           {qSel && <section className="lp-card lp-qcard" ref={qCardRef}
-                            aria-label={queueHistory ? "Проверенная запись" : "Карточка проверки"} aria-live="polite">
+                            aria-label={queueRejected ? "Отклонённая запись" : queueHistory ? "Проверенная запись" : "Карточка проверки"} aria-live="polite">
             {readerHead(qSel, queueList, "queue")}
             {recordBody(qSel, "queue")}
-            {!queueHistory && (canMarkVerdict ? decisionPanel(qSel) : (
-              <div className="lp-dec"><p className="lp-dhint">Решение выносит эксперт ЦК КС.</p></div>
-            ))}
+            {/* Только чтение: без формы решения; «Скорректировать вердикт» — в recordBody
+                при canMarkVerdict. Без права менять вердикт — пояснение, кто решает. */}
+            {!queueReadOnly && canMarkVerdict ? decisionPanel(qSel)
+              : !canMarkVerdict ? <div className="lp-dec"><p className="lp-dhint">Решение выносит эксперт ЦК КС.</p></div> : null}
           </section>}
         </div>
       )}

@@ -122,6 +122,29 @@ def verification_queue(
     return {"records": records, "count": len(records), "total": total}
 
 
+@router.get("/queue/rejected")
+def rejected_queue(
+    sort: str = "new",
+    user_id: str = Depends(get_user_id),
+    session=Depends(get_session),
+):
+    """Записи, отклонённые сотрудником ЦК КС, — вкладка «Отклонено ЦК».
+
+    Та же граница роли, что у GET /queue: роль перечитывается из БД на каждый
+    запрос. ``sort``: new/old — по дате ручного вердикта. ``total`` — все записи
+    выборки без лимита выдачи. Полный текст записи не отдаётся.
+    """
+    authorization.require_role(
+        user_id, authorization.ROLE_CCKS_EXPERT, action="queue_access", session=session,
+    )
+    try:
+        records = repo.list_rejected_queue(sort=sort, session=session)
+        total = repo.count_rejected_queue(session=session)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"records": records, "count": len(records), "total": total}
+
+
 class SubmitResearchCandidateRequest(BaseModel):
     """Явный выбор evidence для неизменяемой передачи в ЦК КС."""
 
