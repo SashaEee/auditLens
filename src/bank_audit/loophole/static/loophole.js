@@ -1,4 +1,4 @@
-/* Собрано из loophole.jsx (sha256 666ab20ccd21285bec45b1794133ea6da37726d968981e49c163e0488c15a105). Не править вручную: node scripts/build_loophole_js.mjs */
+/* Собрано из loophole.jsx (sha256 53c79fb5de27c970463b46140d3c54d4975131e79dd2595892dbb45f2eb985bd). Не править вручную: node scripts/build_loophole_js.mjs */
 /* loophole.jsx — вкладка «Уязвимости» в системе AuditLens: база (сводка, фильтры,
    список и карточка записи, Excel, аудит-дела), исследование агента одной
    колонкой, очередь решений ЦК КС и панель «Доступ». Права решает сервер. */
@@ -662,9 +662,15 @@ function LoopholeApp() {
   const [queueDenied, setQueueDenied] = useState(false);
   const [queueLoading, setQueueLoading] = useState(false);
   const [queueError, setQueueError] = useState(false);
-  const [queueTotal, setQueueTotal] = useState(0); // все ждущие решения, без лимита
+  const [queueTotal, setQueueTotal] = useState(0); // записи текущего среза без лимита
+  const [queueHistory, setQueueHistory] = useState(false);
   const queueSortRef = useRef("old"); // порядок очереди для loadQueue
+  const queueFilterRef = useRef({
+    classification: "vulnerability",
+    history: false
+  });
   const queueRequestRef = useRef(0);
+  const isQueueView = view === "queue" || view === "queue_schemes";
   // ── Администрирование (story 1.5): роль ЦК КС и сводный аудит ──
   const [adminDenied, setAdminDenied] = useState(false);
   const [adminLoading, setAdminLoading] = useState(false);
@@ -1210,6 +1216,15 @@ function LoopholeApp() {
         reviewed: true,
         awaiting: false
       } : r));
+      setQueueRecords(prev => prev.map(r => decided.has(r.record_id) ? {
+        ...r,
+        classification,
+        is_loophole: classification !== "not_confirmed",
+        verdict_model: "manual",
+        verdict_confidence: 1,
+        reviewed: true,
+        awaiting: false
+      } : r));
       setContentCache(prev => {
         const next = {
           ...prev
@@ -1219,6 +1234,10 @@ function LoopholeApp() {
         });
         return next;
       });
+      if (source === "history") {
+        ids.forEach(id => loadContent(id, true));
+        loadQueue();
+      }
       loadSummary();
       return true;
     } catch (e) {
@@ -1234,7 +1253,12 @@ function LoopholeApp() {
     const requestGeneration = ++queueRequestRef.current;
     setQueueLoading(true);
     try {
-      const r = await fetch(`${API}/queue?sort=${queueSortRef.current}`);
+      const params = new URLSearchParams({
+        sort: queueSortRef.current,
+        classification: queueFilterRef.current.classification,
+        history: String(queueFilterRef.current.history)
+      });
+      const r = await fetch(`${API}/queue?${params.toString()}`);
       if (requestGeneration !== queueRequestRef.current) return;
       if (r.status === 401 || r.status === 403) {
         // Нет роли или роль отозвана: очищаем ранее загруженные защищённые
@@ -1270,12 +1294,30 @@ function LoopholeApp() {
       }
     }
   }, []);
+  const toggleQueueHistory = () => {
+    const history = !queueFilterRef.current.history;
+    const sort = history ? "new" : "old";
+    queueFilterRef.current.history = history;
+    queueSortRef.current = sort;
+    setQueueHistory(history);
+    setQSort(sort);
+    setQueueRecords([]);
+    setQueueTotal(0);
+    setQueueSelectedId(null);
+    setQOpen(false);
+    loadQueue();
+  };
   const openContext = id => {
-    if (id === "queue") {
+    if (id === "queue" || id === "queue_schemes") {
       // Маршрут переключаем синхронно при клике: поздний ответ /queue
       // не вырывает вид обратно в очередь, если пользователь уже ушёл
       // в другой контекст (race-фикс ревью 1.4).
-      setView("queue");
+      queueFilterRef.current.classification = id === "queue_schemes" ? "fraud_scheme" : "vulnerability";
+      setQueueRecords([]);
+      setQueueTotal(0);
+      setQueueSelectedId(null);
+      setQOpen(false);
+      setView(id);
       loadQueue();
       return;
     }
@@ -2244,8 +2286,8 @@ function LoopholeApp() {
   };
 
   // Ленивая загрузка полного контента записи в кэш (без повторных запросов).
-  const loadContent = id => {
-    if (contentCache[id]) return;
+  const loadContent = (id, force = false) => {
+    if (!force && contentCache[id]) return;
     setContentCache(prev => ({
       ...prev,
       [id]: {
@@ -2450,7 +2492,7 @@ function LoopholeApp() {
       }
     })));
   };
-  const currentReaderRecord = view === "queue" ? queueRecords.find(r => r.record_id === queueSelectedId) || null : selRecord;
+  const currentReaderRecord = isQueueView ? queueRecords.find(r => r.record_id === queueSelectedId) || null : selRecord;
   const currentReaderDetail = currentReaderRecord ? detailOf(currentReaderRecord.record_id) : null;
   useEffect(() => {
     if (currentReaderRecord && currentReaderDetail) ensureSummary(currentReaderRecord);
@@ -2668,8 +2710,8 @@ function LoopholeApp() {
   // ── Очередь: решение на карточке с отменой в течение 10 секунд ────────────
   // Порядок задаёт сервер (qSort уходит параметром); здесь только прячем
   // записи с решением, которое ещё можно отменить.
-  const queueList = useMemo(() => queueRecords.filter(r => !hiddenQueueIds.has(r.record_id)), [queueRecords, hiddenQueueIds]);
-  const hiddenInQueue = queueRecords.length - queueList.length;
+  const queueList = useMemo(() => queueRecords.filter(r => queueHistory || !hiddenQueueIds.has(r.record_id)), [queueRecords, hiddenQueueIds, queueHistory]);
+  const hiddenInQueue = queueHistory ? 0 : queueRecords.length - queueList.length;
   const queueCount = Math.max(queueList.length, queueTotal - hiddenInQueue);
   const pickQueueSort = value => {
     if (value === qSort) return;
@@ -2727,10 +2769,10 @@ function LoopholeApp() {
   }, []);
 
   // Копии записи, которые ещё ждут решения в очереди.
-  const queueCopies = rec => (rec.copy_ids || []).filter(id => queueRecords.some(q => q.record_id === id) && !hiddenQueueIds.has(id));
+  const queueCopies = rec => queueHistory ? [] : (rec.copy_ids || []).filter(id => queueRecords.some(q => q.record_id === id) && !hiddenQueueIds.has(id));
   const saveDecision = () => {
     const rec = qSel;
-    if (!rec || !canMarkVerdict) return;
+    if (!rec || !canMarkVerdict || queueHistory) return;
     const d = draftOf(rec.record_id);
     const comment = (d.comment || "").trim();
     if (!d.cls || !comment) {
@@ -2863,14 +2905,14 @@ function LoopholeApp() {
           setReaderOpen(false);
           return;
         }
-        if (view === "queue" && qOpen && window.innerWidth < 900) {
+        if (isQueueView && qOpen && window.innerWidth < 900) {
           setQOpen(false);
           return;
         }
       }
       if (_lpLayerStack.length) return;
       const typing = e.target && e.target.matches && e.target.matches("input, textarea, select");
-      if (view === "queue" && (e.metaKey || e.ctrlKey) && e.key === "Enter") {
+      if (isQueueView && (e.metaKey || e.ctrlKey) && e.key === "Enter") {
         e.preventDefault();
         saveDecision();
         return;
@@ -2889,14 +2931,14 @@ function LoopholeApp() {
           if (searchRef.current) searchRef.current.focus();
         }
       }
-      if (view === "queue") {
+      if (isQueueView) {
         if (key === "j" || key === "о") {
           e.preventDefault();
           moveQueue(1);
         } else if (key === "k" || key === "л") {
           e.preventDefault();
           moveQueue(-1);
-        } else if (["1", "2", "3"].includes(e.key) && qSel && canMarkVerdict) {
+        } else if (["1", "2", "3"].includes(e.key) && qSel && canMarkVerdict && !queueHistory) {
           setDraft(qSel.record_id, {
             cls: ["vulnerability", "fraud_scheme", "not_confirmed"][Number(e.key) - 1]
           });
@@ -2974,11 +3016,14 @@ function LoopholeApp() {
   const TAB_LABELS = {
     catalog: "База",
     ai_research: "Исследовать",
-    queue: "Очередь",
+    queue: "Очередь лазеек",
+    queue_schemes: "Очередь схем",
     sources: "Добавить источник"
   };
-  const tabContexts = authz.contexts.filter(c => c.id !== "admin");
-  const awaitingTotal = totals ? totals.awaiting : null;
+  const tabContexts = authz.contexts.filter(c => c.id !== "admin").flatMap(c => c.id === "queue" ? [c, {
+    ...c,
+    id: "queue_schemes"
+  }] : [c]);
   const pageHead = /*#__PURE__*/React.createElement("header", {
     className: "lp-ph"
   }, /*#__PURE__*/React.createElement("div", {
@@ -3007,7 +3052,7 @@ function LoopholeApp() {
     "aria-orientation": "horizontal"
   }, tabContexts.map(c => {
     const active = c.id === view;
-    const count = c.id === "catalog" && totals ? totals.total : c.id === "queue" && awaitingTotal ? awaitingTotal : null;
+    const count = c.id === "catalog" && totals ? totals.total : c.id === "queue" && totals ? totals.awaiting_vulnerability : c.id === "queue_schemes" && totals ? totals.awaiting_fraud_scheme : null;
     return /*#__PURE__*/React.createElement("button", {
       key: c.id,
       type: "button",
@@ -3025,7 +3070,7 @@ function LoopholeApp() {
         openContext(c.id);
       }
     }, TAB_LABELS[c.id] || c.title, count != null && /*#__PURE__*/React.createElement("span", {
-      className: "lp-tab-n" + (c.id === "queue" ? " lp-tab-hot" : "")
+      className: "lp-tab-n" + (c.id === "queue" || c.id === "queue_schemes" ? " lp-tab-hot" : "")
     }, fmtInt(count)));
   })), /*#__PURE__*/React.createElement("div", {
     className: "lp-tabs-r"
@@ -3046,7 +3091,7 @@ function LoopholeApp() {
     size: 14
   }), /*#__PURE__*/React.createElement("span", {
     className: "lp-wide"
-  }, "\u041A\u0430\u043A \u0447\u0438\u0442\u0430\u0442\u044C \u0432\u0435\u0440\u0434\u0438\u043A\u0442")), view === "queue" && reviewedCount > 0 && /*#__PURE__*/React.createElement("span", {
+  }, "\u041A\u0430\u043A \u0447\u0438\u0442\u0430\u0442\u044C \u0432\u0435\u0440\u0434\u0438\u043A\u0442")), isQueueView && reviewedCount > 0 && /*#__PURE__*/React.createElement("span", {
     className: "lp-tnum"
   }, "\u0420\u0430\u0437\u043E\u0431\u0440\u0430\u043D\u043E: ", reviewedCount), view === "ai_research" && /*#__PURE__*/React.createElement("button", {
     type: "button",
@@ -3056,7 +3101,7 @@ function LoopholeApp() {
     name: "hist",
     size: 14
   }), "\u0418\u0441\u0442\u043E\u0440\u0438\u044F")));
-  const tabPlaceholders = authz.contexts.filter(c => c.id !== view && c.id !== "admin").map(c => /*#__PURE__*/React.createElement("section", {
+  const tabPlaceholders = tabContexts.filter(c => c.id !== view).map(c => /*#__PURE__*/React.createElement("section", {
     key: `lp-panel-placeholder-${c.id}`,
     id: `lp-panel-${c.id}`,
     role: "tabpanel",
@@ -3303,7 +3348,7 @@ function LoopholeApp() {
     const kind = recordKind(r);
     const positive = POSITIVE_KINDS.has(kind);
     const manual = r.verdict_model === "manual";
-    const reviewed = r.reviewed === true || manual;
+    const reviewed = r.reviewed === true || manual || ctx === "queue" && queueHistory;
     const awaiting = !reviewed && (r.awaiting === true || r.is_loophole === true && !manual);
     const sum = summaries[r.record_id];
     const summaryText = r.summary || sum && sum.text;
@@ -3360,7 +3405,7 @@ function LoopholeApp() {
     }, /*#__PURE__*/React.createElement(Icon, {
       name: "check",
       size: 14
-    }), "\u041F\u0440\u043E\u0432\u0435\u0440\u0435\u043D\u043E \u044D\u043A\u0441\u043F\u0435\u0440\u0442\u043E\u043C", r.classified_at && manual ? ` · ${fmtDay(r.classified_at)}` : "") : awaiting ? /*#__PURE__*/React.createElement("span", {
+    }), "\u041F\u0440\u043E\u0432\u0435\u0440\u0435\u043D\u043E \u044D\u043A\u0441\u043F\u0435\u0440\u0442\u043E\u043C", r.reviewed_at || manual && r.classified_at ? ` · ${fmtDay(r.reviewed_at || r.classified_at)}` : "") : awaiting ? /*#__PURE__*/React.createElement("span", {
       className: "lp-st lp-st-pend"
     }, /*#__PURE__*/React.createElement(Icon, {
       name: "clock",
@@ -3377,10 +3422,9 @@ function LoopholeApp() {
       type: "button",
       className: "lp-btn lp-btn-primary lp-btn-sm",
       onClick: () => {
-        setView("queue");
+        openContext(kind === "fraud_scheme" ? "queue_schemes" : "queue");
         setQueueSelectedId(r.record_id);
         setQOpen(true);
-        loadQueue();
       }
     }, "\u0420\u0435\u0448\u0438\u0442\u044C \u0432 \u043E\u0447\u0435\u0440\u0435\u0434\u0438", /*#__PURE__*/React.createElement(Icon, {
       name: "right",
@@ -3461,7 +3505,7 @@ function LoopholeApp() {
       className: "lp-tl-t"
     }, e.t), e.c && /*#__PURE__*/React.createElement("div", {
       className: "lp-tl-c"
-    }, "\xAB", e.c, "\xBB"))))), ctx === "base" && canMarkVerdict && !awaiting && /*#__PURE__*/React.createElement("div", {
+    }, "\xAB", e.c, "\xBB"))))), canMarkVerdict && (ctx === "base" && !awaiting || ctx === "queue" && queueHistory) && /*#__PURE__*/React.createElement("div", {
       className: "lp-rsec"
     }, /*#__PURE__*/React.createElement("button", {
       type: "button",
@@ -3469,10 +3513,11 @@ function LoopholeApp() {
       onClick: () => {
         setMarkComment("");
         setVerdictModal({
-          record: r
+          record: r,
+          source: ctx === "queue" ? "history" : "base"
         });
       }
-    }, "\u0418\u0437\u043C\u0435\u043D\u0438\u0442\u044C \u0432\u0435\u0440\u0434\u0438\u043A\u0442")));
+    }, ctx === "queue" ? "Скорректировать вердикт" : "Изменить вердикт")));
   };
   const readerHead = (record, list, ctx) => {
     const i = list.findIndex(x => x.record_id === record.record_id);
@@ -3858,9 +3903,9 @@ function LoopholeApp() {
   };
   const queuePanel = /*#__PURE__*/React.createElement("section", {
     className: "lp-panel",
-    id: "lp-panel-queue",
+    id: `lp-panel-${view}`,
     role: "tabpanel",
-    "aria-labelledby": "lp-tab-queue"
+    "aria-labelledby": `lp-tab-${view}`
   }, queueDenied ? /*#__PURE__*/React.createElement("section", {
     className: "lp-card"
   }, /*#__PURE__*/React.createElement("div", {
@@ -3903,7 +3948,7 @@ function LoopholeApp() {
     size: 20
   })), /*#__PURE__*/React.createElement("p", {
     className: "lp-state-t"
-  }, "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0437\u0430\u0433\u0440\u0443\u0437\u0438\u0442\u044C \u043E\u0447\u0435\u0440\u0435\u0434\u044C \u0432\u0435\u0440\u0438\u0444\u0438\u043A\u0430\u0446\u0438\u0438"), /*#__PURE__*/React.createElement("div", {
+  }, queueHistory ? "Не удалось загрузить историю проверки" : "Не удалось загрузить очередь верификации"), /*#__PURE__*/React.createElement("div", {
     className: "lp-state-a"
   }, /*#__PURE__*/React.createElement("button", {
     type: "button",
@@ -3914,17 +3959,23 @@ function LoopholeApp() {
   }, /*#__PURE__*/React.createElement("div", {
     className: "lp-state"
   }, /*#__PURE__*/React.createElement("div", {
-    className: "lp-state-ic lp-state-ic-ok"
+    className: "lp-state-ic" + (queueHistory ? "" : " lp-state-ic-ok")
   }, /*#__PURE__*/React.createElement(Icon, {
-    name: "check",
+    name: queueHistory ? "hist" : "check",
     size: 20
   })), /*#__PURE__*/React.createElement("p", {
     className: "lp-state-t"
-  }, "\u041E\u0447\u0435\u0440\u0435\u0434\u044C \u0440\u0430\u0437\u043E\u0431\u0440\u0430\u043D\u0430"), /*#__PURE__*/React.createElement("p", {
+  }, queueHistory ? "История пока пуста" : view === "queue_schemes" ? "Очередь схем разобрана" : "Очередь лазеек разобрана"), /*#__PURE__*/React.createElement("p", {
     className: "lp-state-x"
-  }, "\u041D\u043E\u0432\u044B\u0435 \u0437\u0430\u043F\u0438\u0441\u0438 \u043F\u043E\u044F\u0432\u044F\u0442\u0441\u044F \u043F\u043E\u0441\u043B\u0435 \u0441\u0431\u043E\u0440\u0430 \u0438\u0441\u0442\u043E\u0447\u043D\u0438\u043A\u043E\u0432 \u0438 \u0438\u0441\u0441\u043B\u0435\u0434\u043E\u0432\u0430\u043D\u0438\u0439 \u0430\u0433\u0435\u043D\u0442\u0430."), /*#__PURE__*/React.createElement("div", {
+  }, queueHistory ? "Проверенные записи этого типа появятся здесь после решения эксперта ЦК КС." : "Новые записи появятся после сбора источников и исследований агента."), /*#__PURE__*/React.createElement("div", {
     className: "lp-state-a"
   }, /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "lp-btn",
+    onClick: toggleQueueHistory
+  }, /*#__PURE__*/React.createElement(Icon, {
+    name: queueHistory ? "inbox" : "hist"
+  }), queueHistory ? "К текущей очереди" : "История"), !queueHistory && /*#__PURE__*/React.createElement("button", {
     type: "button",
     className: "lp-btn",
     onClick: () => setView("catalog")
@@ -3932,16 +3983,25 @@ function LoopholeApp() {
     className: "lp-qsplit" + (qOpen ? " lp-qsplit-open" : "")
   }, /*#__PURE__*/React.createElement("section", {
     className: "lp-card lp-qlist",
-    "aria-label": "\u0417\u0430\u043F\u0438\u0441\u0438 \u043D\u0430 \u043F\u0440\u043E\u0432\u0435\u0440\u043A\u0443"
+    "aria-label": queueHistory ? "Проверенные записи" : "Записи на проверку"
   }, /*#__PURE__*/React.createElement("div", {
     className: "lp-qhead"
   }, /*#__PURE__*/React.createElement("div", {
     className: "lp-qh1"
-  }, /*#__PURE__*/React.createElement("b", null, "\u0416\u0434\u0443\u0442 \u0440\u0435\u0448\u0435\u043D\u0438\u044F"), /*#__PURE__*/React.createElement("span", {
+  }, /*#__PURE__*/React.createElement("b", null, queueHistory ? "Проверено ЦК КС" : "Ждут решения"), /*#__PURE__*/React.createElement("span", {
     className: "lp-tnum"
-  }, fmtInt(queueCount))), seg("Порядок", qSort, [["old", "сначала старые"], ["conf", "по вероятности"]], pickQueueSort)), queueList.map(r => {
+  }, fmtInt(queueCount)), /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "lp-icb",
+    "aria-pressed": queueHistory,
+    "aria-label": queueHistory ? "Вернуться к текущей очереди" : "История проверенных записей",
+    title: queueHistory ? "Текущая очередь" : "История",
+    onClick: toggleQueueHistory
+  }, /*#__PURE__*/React.createElement(Icon, {
+    name: queueHistory ? "inbox" : "hist"
+  }))), seg("Порядок", qSort, queueHistory ? [["new", "сначала новые"], ["old", "сначала старые"]] : [["old", "сначала старые"], ["conf", "по вероятности"]], pickQueueSort)), queueList.map(r => {
     const active = qSel && qSel.record_id === r.record_id;
-    const meta = [knownBank(r.bank_slug), r.collected_at ? `собрано ${fmtDay(r.collected_at)}` : null].filter(Boolean).join(" · ");
+    const meta = [knownBank(r.bank_slug), r.collected_at ? `${queueHistory ? "проверено" : "собрано"} ${fmtDay(queueHistory ? r.reviewed_at || r.classified_at || r.collected_at : r.collected_at)}` : null].filter(Boolean).join(" · ");
     const copiesHere = queueCopies(r).length;
     return /*#__PURE__*/React.createElement("button", {
       key: r.record_id,
@@ -3960,21 +4020,21 @@ function LoopholeApp() {
       className: "lp-qi-m"
     }, meta || "банк и дата не указаны", /*#__PURE__*/React.createElement(KindBadge, {
       kind: recordKind(r)
-    }), pctOf(r.verdict_confidence) != null && /*#__PURE__*/React.createElement("span", {
+    }), !queueHistory && pctOf(r.verdict_confidence) != null && /*#__PURE__*/React.createElement("span", {
       className: "lp-tnum"
-    }, pctOf(r.verdict_confidence), "%"), r.summary_doubt && /*#__PURE__*/React.createElement("span", {
+    }, pctOf(r.verdict_confidence), "%"), !queueHistory && r.summary_doubt && /*#__PURE__*/React.createElement("span", {
       className: "lp-doubt"
     }, "\u0441\u043E\u043C\u043D\u0435\u043D\u0438\u0435"), copiesHere > 0 && /*#__PURE__*/React.createElement("span", null, "+", fmtInt(copiesHere), " ", lpPlural(copiesHere, "копия", "копии", "копий"))));
   })), qSel && /*#__PURE__*/React.createElement("section", {
     className: "lp-card lp-qcard",
     ref: qCardRef,
-    "aria-label": "\u041A\u0430\u0440\u0442\u043E\u0447\u043A\u0430 \u043F\u0440\u043E\u0432\u0435\u0440\u043A\u0438",
+    "aria-label": queueHistory ? "Проверенная запись" : "Карточка проверки",
     "aria-live": "polite"
-  }, readerHead(qSel, queueList, "queue"), recordBody(qSel, "queue"), canMarkVerdict ? decisionPanel(qSel) : /*#__PURE__*/React.createElement("div", {
+  }, readerHead(qSel, queueList, "queue"), recordBody(qSel, "queue"), !queueHistory && (canMarkVerdict ? decisionPanel(qSel) : /*#__PURE__*/React.createElement("div", {
     className: "lp-dec"
   }, /*#__PURE__*/React.createElement("p", {
     className: "lp-dhint"
-  }, "\u0420\u0435\u0448\u0435\u043D\u0438\u0435 \u0432\u044B\u043D\u043E\u0441\u0438\u0442 \u044D\u043A\u0441\u043F\u0435\u0440\u0442 \u0426\u041A \u041A\u0421.")))));
+  }, "\u0420\u0435\u0448\u0435\u043D\u0438\u0435 \u0432\u044B\u043D\u043E\u0441\u0438\u0442 \u044D\u043A\u0441\u043F\u0435\u0440\u0442 \u0426\u041A \u041A\u0421."))))));
 
   // ── Исследование ───────────────────────────────────────────────────────────
   const SUGGESTIONS = ["Схемы с оплатой по QR-коду в СБП", "Как обходят лимиты на снятие наличных", "Лазейки в бонусах за приглашение друзей", "Уязвимости в кэшбэке за оплату ЖКУ"];
@@ -4639,7 +4699,7 @@ function LoopholeApp() {
     className: e.decision === "deny" ? "lp-warn-t" : ""
   }, AUDIT_DECISION_LABELS[e.decision] || e.decision), " \xB7 \u043F\u043E\u0441\u043B\u0435\u0434\u043D\u0435\u0435 ", fmtDate(e.last_at)))))))));
 
-  // ── Диалог «Изменить вердикт» (база, у проверенных записей) ───────────────
+  // ── Диалог «Изменить вердикт» (база и история проверки) ──────────────────
   const verdictDialog = canMarkVerdict && verdictModal && (() => {
     const rec = {
       ...verdictModal.record,
@@ -4653,7 +4713,7 @@ function LoopholeApp() {
     const save = async () => {
       if (!ready) return;
       const ok = await markVerdict([rec.record_id], cls, comment, {
-        source: "base"
+        source: verdictModal.source || "base"
       });
       if (ok) {
         setVerdictModal(null);
@@ -4691,7 +4751,9 @@ function LoopholeApp() {
       className: "lp-dlg-b"
     }, /*#__PURE__*/React.createElement("p", {
       className: "lp-dlg-rec"
-    }, rec.title || rec.snippet || "Без заголовка"), /*#__PURE__*/React.createElement("div", {
+    }, rec.title || rec.snippet || "Без заголовка"), /*#__PURE__*/React.createElement("p", {
+      className: "lp-dlg-p"
+    }, "\u041D\u043E\u0432\u044B\u0439 \u0432\u0435\u0440\u0434\u0438\u043A\u0442 \u0438 \u043A\u043E\u043C\u043C\u0435\u043D\u0442\u0430\u0440\u0438\u0439 \u0431\u0443\u0434\u0443\u0442 \u0434\u043E\u0431\u0430\u0432\u043B\u0435\u043D\u044B \u0432 \u0438\u0441\u0442\u043E\u0440\u0438\u044E \u0437\u0430\u043F\u0438\u0441\u0438. \u041F\u0440\u0435\u0436\u043D\u0438\u0435 \u0440\u0435\u0448\u0435\u043D\u0438\u044F \u0438 \u043A\u043E\u043C\u043C\u0435\u043D\u0442\u0430\u0440\u0438\u0438 \u043E\u0441\u0442\u0430\u043D\u0443\u0442\u0441\u044F \u0431\u0435\u0437 \u0438\u0437\u043C\u0435\u043D\u0435\u043D\u0438\u0439."), /*#__PURE__*/React.createElement("div", {
       className: "lp-dopts",
       role: "radiogroup",
       "aria-label": "\u0412\u0435\u0440\u0434\u0438\u043A\u0442"
@@ -4782,7 +4844,7 @@ function LoopholeApp() {
   }, researchActionBusy ? "Удаляем…" : "Удалить")))));
   return /*#__PURE__*/React.createElement("main", {
     className: "lp-app"
-  }, pageHead, tabsBar, view === "catalog" && catalogPanel, view === "ai_research" && researchPanel, view === "queue" && queuePanel, view === "sources" && /*#__PURE__*/React.createElement("div", {
+  }, pageHead, tabsBar, view === "catalog" && catalogPanel, view === "ai_research" && researchPanel, isQueueView && queuePanel, view === "sources" && /*#__PURE__*/React.createElement("div", {
     className: "lp-legacy"
   }, /*#__PURE__*/React.createElement("section", {
     className: "lp-sources-surface",
