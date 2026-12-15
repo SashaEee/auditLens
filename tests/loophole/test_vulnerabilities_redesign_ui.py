@@ -61,13 +61,22 @@ SUMMARY = {
 
 STUB = r"""
 window.__calls = [];
+window.__verdictHistory = [];
 window.__cfg = %(cfg)s;
 const RECS = %(records)s, SUMMARY = %(summary)s;
 if (window.__cfg.rich) {
   Object.assign(RECS[1], {headline: "Подмена QR-кода поверх кода магазина",
     summary_doubt: "похоже на новость без описания приёма.", copy_ids: [1]});
-  Object.assign(RECS[0], {copy_ids: [2]});
+  Object.assign(RECS[0], {copy_ids: [6]});
 }
+const REVIEWED_SCHEME = Object.assign({}, RECS[1], {
+  record_id: 5, title: "Проверенная схема с переводом", verdict_model: "manual",
+  awaiting: false, reviewed: true, copy_ids: [],
+});
+const DUPLICATE_VULNERABILITY = Object.assign({}, RECS[0], {
+  record_id: 6, title: "Копия лазейки с кэшбэком", copy_ids: [1],
+});
+const QUEUE_ROWS = RECS.concat([REVIEWED_SCHEME], window.__cfg.rich ? [DUPLICATE_VULNERABILITY] : []);
 const J = (v, s = 200) => new Response(JSON.stringify(v), {status: s, headers: {"Content-Type": "application/json"}});
 const SSE = events => new Response(events.map(([n, d]) => "event: " + n + "\ndata: " + JSON.stringify(d)).join("\n\n") + "\n\n",
   {status: 200, headers: {"Content-Type": "text/event-stream"}});
@@ -100,7 +109,7 @@ window.fetch = async (input, init = {}) => {
   }
   let m = url.match(/\/records\/(\d+)\/content/);
   if (m) {
-    const r = RECS.find(x => x.record_id === +m[1]) || Object.assign({}, RECS[0], {record_id: +m[1]});
+    const r = QUEUE_ROWS.find(x => x.record_id === +m[1]) || Object.assign({}, RECS[0], {record_id: +m[1]});
     const failed = cfg.contentFailed && r.record_id === 2;
     return J(Object.assign({}, r, {raw_text: failed ? null : "Полный текст " + r.title, raw_text_len: failed ? 0 : 900,
       content_status: failed ? "fetch_failed" : r.content_status,
@@ -109,9 +118,10 @@ window.fetch = async (input, init = {}) => {
       summary: null, provenance: null,
       decisions: r.verdict_model === "manual" ? [{decision_id: 9, decision: r.classification,
         decided_by: "expert.ivanova", decided_at: "2026-09-25T10:00:00+03:00", comment: "Подтверждено"}] : [],
-      expert_decisions: cfg.rich && r.verdict_model === "manual" ? [{decision_id: 1, decided_by: "expert.petrov",
+      expert_decisions: [...(cfg.rich && r.verdict_model === "manual" ? [{decision_id: 1, decided_by: "expert.petrov",
         decided_at: "2026-09-26T12:00:00+03:00", previous: "not_confirmed", decision: r.classification,
-        comment: "Перепроверил: механизм работает", source: "base"}] : []}));
+        comment: "Перепроверил: механизм работает", source: "base"}] : []),
+        ...window.__verdictHistory.filter(d => d.record_id === r.record_id).map(({record_id, ...d}) => d)]}));
   }
   m = url.match(/\/records\/(\d+)\/summary/);
   if (m) return J({summary: "Суть записи " + m[1] + ": механизм и кто теряет.", generated: true});
@@ -121,11 +131,31 @@ window.fetch = async (input, init = {}) => {
   if (url.endsWith("/api/cases") && method === "GET") return J({cases: [{case_id: 7, title: "СБП и кэшбэк", items: 2}]});
   if (/\/api\/cases\/\d+\/items/.test(url)) return J({item_id: 1});
   if (url.includes("/queue")) {
-    const rows = RECS.filter(r => r.awaiting).map(r => Object.assign({}, r, {decisions: []}));
+    const q = new URLSearchParams(url.split("?")[1] || "");
+    const history = q.get("history") === "true", cls = q.get("classification");
+    const rows = QUEUE_ROWS.filter(r => (history ? r.reviewed : r.awaiting)
+      && (!cls || cls === "all" || r.classification === cls))
+      .map(r => Object.assign({}, r, {decisions: [],
+        reviewed_at: r.record_id === 3 ? "2026-09-25T10:00:00+03:00" : (r.classified_at || r.collected_at)}));
     if (url.includes("sort=conf")) rows.sort((a, b) => b.verdict_confidence - a.verdict_confidence);
     return J({records: rows, count: rows.length, total: rows.length});
   }
-  if (url.endsWith("/records/verdict")) return J({updated: body.record_ids, skipped: []});
+  if (url.endsWith("/records/verdict")) {
+    const updated = [];
+    (body.record_ids || []).forEach(id => {
+      const r = QUEUE_ROWS.find(x => x.record_id === id);
+      if (!r) return;
+      const previous = r.classification;
+      Object.assign(r, {classification: body.classification,
+        is_loophole: body.classification !== "not_confirmed", verdict_model: "manual",
+        awaiting: false, reviewed: true});
+      window.__verdictHistory.push({record_id: id, decision_id: 100 + window.__verdictHistory.length,
+        decided_by: "expert.ivanova", decided_at: "2026-09-27T10:00:00+03:00",
+        previous, decision: body.classification, comment: body.comment, source: body.source});
+      updated.push(id);
+    });
+    return J({updated: updated.length, skipped: []});
+  }
   if (url.endsWith("/admin/roles")) return J({roles: [{username: "expert.ivanova", status: "active",
     created_at: "2026-09-01T10:00:00+03:00"}], active_experts: 1, max_experts: 5});
   if (url.endsWith("/admin/audit")) return J({events: []});
@@ -213,8 +243,10 @@ def test_head_tabs_and_access_follow_server_contexts(browser):
     page = _open(browser)
     expect(page.get_by_role("heading", name="Аудит уязвимостей", level=1)).to_be_visible()
     tabs = page.get_by_role("tab")
-    expect(tabs).to_have_count(3)
-    assert [t.inner_text().split("\n")[0].strip() for t in tabs.all()] == ["База", "Исследовать", "Очередь"]
+    expect(tabs).to_have_count(4)
+    assert [t.inner_text().split("\n")[0].strip() for t in tabs.all()] == [
+        "База", "Исследовать", "Очередь лазеек", "Очередь схем",
+    ]
     expect(page.get_by_role("button", name="Доступ")).to_be_visible()
     expect(page.get_by_role("tab", name="Добавить источник")).to_have_count(0)
     page.close()
@@ -419,7 +451,7 @@ def test_history_shows_frozen_classifier_comment_and_expert_decisions(browser):
     expect(timeline).to_contain_text("25.09.2026")
     # Без замороженного комментария — запасной verdict_reason записи.
     page.locator(".lp-c", has_text="Подмена QR-кода").click()
-    page.get_by_role("tab", name=re.compile("Очередь")).click()
+    page.get_by_role("tab", name="Очередь схем").click()
     page.locator(".lp-qi", has_text="Подмена QR-кода").click()
     expect(page.locator(".lp-qcard .lp-tl")).to_contain_text(
         "«Комментарий классификатора: Подмена QR-кода на кассе»")
@@ -431,20 +463,20 @@ def test_history_shows_frozen_classifier_comment_and_expert_decisions(browser):
 
 def test_queue_decision_requires_comment_and_can_be_undone(browser):
     page = _open(browser, clock=True)
-    page.get_by_role("tab", name=re.compile("Очередь")).click()
+    page.get_by_role("tab", name="Очередь лазеек").click()
     items = page.locator(".lp-qi")
-    expect(items).to_have_count(2)
+    expect(items).to_have_count(1)
     save = page.get_by_role("button", name="Сохранить решение")
     page.get_by_role("radio", name=re.compile("Мошенническая схема")).click()
     expect(save).to_be_disabled()
     page.get_by_label("Комментарий участника ЦК").fill("Подтверждаю по трём обсуждениям")
     expect(save).to_be_enabled()
     save.click()
-    expect(items).to_have_count(1)
+    expect(items).to_have_count(0)
     toast = page.locator(".lp-toast")
     expect(toast).to_contain_text("запишется через 10 секунд")
     toast.get_by_role("button", name="Отменить").click()
-    expect(items).to_have_count(2)
+    expect(items).to_have_count(1)
     assert not _calls(page, r"/records/verdict$", "POST")
     # Черновик вернулся вместе с записью — повторное сохранение в один клик.
     expect(page.get_by_label("Комментарий участника ЦК")).to_have_value("Подтверждаю по трём обсуждениям")
@@ -460,11 +492,71 @@ def test_queue_decision_requires_comment_and_can_be_undone(browser):
 
 def test_queue_order_comes_from_server(browser):
     page = _open(browser)
-    page.get_by_role("tab", name=re.compile("Очередь")).click()
-    expect(page.locator(".lp-qi")).to_have_count(2)
+    page.get_by_role("tab", name="Очередь лазеек").click()
+    expect(page.locator(".lp-qi")).to_have_count(1)
     page.get_by_role("button", name="по вероятности").click()
     page.wait_for_timeout(300)
     assert any("/queue?sort=conf" in c["url"] for c in page.evaluate("window.__calls"))
+    page.close()
+
+
+def test_queue_types_and_history_show_only_the_selected_scope(browser):
+    page = _open(browser)
+    page.get_by_role("tab", name=re.compile("Очередь лазеек")).click()
+    expect(page.locator(".lp-qi")).to_have_count(1)
+    expect(page.locator(".lp-qi")).to_contain_text("Кэшбэк за переводы")
+    expect(page.locator(".lp-qi")).not_to_contain_text("Подмена QR-кода")
+
+    page.get_by_role("button", name="История проверенных записей").click()
+    expect(page.locator(".lp-qh1")).to_contain_text("Проверено ЦК КС")
+    expect(page.locator(".lp-qi")).to_have_count(1)
+    expect(page.locator(".lp-qi")).to_contain_text("Льготный период")
+    expect(page.get_by_role("radiogroup", name="Решение")).to_have_count(0)
+    expect(page.get_by_role("button", name="Сохранить решение")).to_have_count(0)
+
+    page.get_by_role("tab", name=re.compile("Очередь схем")).click()
+    expect(page.locator(".lp-qi")).to_have_count(1)
+    expect(page.locator(".lp-qi")).to_contain_text("Проверенная схема с переводом")
+    expect(page.locator(".lp-qi")).not_to_contain_text("Льготный период")
+    expect(page.get_by_role("radiogroup", name="Решение")).to_have_count(0)
+
+    page.get_by_role("button", name="Вернуться к текущей очереди").click()
+    expect(page.locator(".lp-qi")).to_have_count(1)
+    expect(page.locator(".lp-qi")).to_contain_text("Подмена QR-кода")
+    expect(page.locator(".lp-qi")).not_to_contain_text("Кэшбэк за переводы")
+    expect(page.get_by_role("radiogroup", name="Решение")).to_be_visible()
+
+    urls = [c["url"] for c in page.evaluate("window.__calls") if "/queue?" in c["url"]]
+    assert any("classification=vulnerability" in url and "history=true" in url for url in urls)
+    assert any("classification=fraud_scheme" in url and "history=true" in url for url in urls)
+    assert any("classification=fraud_scheme" in url and "history=false" in url for url in urls)
+    page.close()
+
+
+def test_history_verdict_correction_appends_to_the_full_decision_journal(browser):
+    page = _open(browser, rich=True)
+    page.get_by_role("tab", name="Очередь лазеек").click()
+    page.get_by_role("button", name="История проверенных записей").click()
+    expect(page.locator(".lp-qi")).to_contain_text("Льготный период")
+    page.get_by_role("button", name="Скорректировать вердикт").click()
+    dialog = page.get_by_role("dialog", name="Изменить вердикт")
+    expect(dialog).to_contain_text("Прежние решения и комментарии останутся без изменений")
+    dialog.get_by_role("radio", name="Мошенническая схема").click()
+    dialog.get_by_label("Комментарий эксперта").fill("Корректировка: подтверждена схема обмана")
+    dialog.get_by_role("button", name="Сохранить").click()
+    expect(dialog).to_have_count(0)
+
+    page.get_by_role("tab", name="Очередь схем").click()
+    page.locator(".lp-qi", has_text="Льготный период").click()
+    timeline = page.locator(".lp-qcard .lp-tl")
+    expect(timeline).to_contain_text("Перепроверил: механизм работает")
+    expect(timeline).to_contain_text("Корректировка: подтверждена схема обмана")
+    expect(timeline).to_contain_text("уязвимость → мошенническая схема")
+    sent = _calls(page, r"/records/verdict$", "POST")[-1]["body"]
+    assert sent == {
+        "record_ids": [3], "classification": "fraud_scheme",
+        "comment": "Корректировка: подтверждена схема обмана", "source": "history",
+    }
     page.close()
 
 
@@ -630,7 +722,7 @@ def test_headline_doubt_and_expert_history_in_the_card(browser):
 
 def test_queue_decision_applies_to_exact_copies(browser):
     page = _open(browser, rich=True, clock=True)
-    page.get_by_role("tab", name=re.compile("Очередь")).click()
+    page.get_by_role("tab", name="Очередь лазеек").click()
     items = page.locator(".lp-qi")
     expect(items).to_have_count(2)
     expect(items.first).to_contain_text("+1 копия")
@@ -644,7 +736,7 @@ def test_queue_decision_applies_to_exact_copies(browser):
     page.clock.run_for(10_500)
     page.wait_for_timeout(200)
     body = _calls(page, r"/records/verdict$", "POST")[-1]["body"]
-    assert sorted(body["record_ids"]) == [1, 2] and body["source"] == "queue"
+    assert sorted(body["record_ids"]) == [1, 6] and body["source"] == "queue"
     page.close()
 
 

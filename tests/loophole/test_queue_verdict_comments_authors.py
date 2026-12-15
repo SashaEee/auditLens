@@ -230,6 +230,18 @@ def test_queue_enriches_decisions_with_authors_and_order(session):
     assert decisions[1]["decided_by"] == "ivanov"
 
 
+def test_queue_history_uses_latest_ccks_decision_date(session):
+    record_id, _ = _seed_record_with_two_decisions(session, sha="sha-history-date")
+
+    records = repo.list_verification_queue(
+        classification="vulnerability", history=True, sort="new", session=session,
+    )
+
+    assert len(records) == 1
+    assert records[0]["record_id"] == record_id
+    assert records[0]["reviewed_at"] == "2026-09-10T15:00:00"
+
+
 def test_queue_record_without_decisions_gets_empty_list(session):
     """Запись без импортов/решений получает пустой массив decisions."""
     record_id = _insert_record(session, sha="sha-empty")
@@ -404,7 +416,7 @@ def test_queue_endpoint_keeps_expert_gate():
     assert endpoint, "не найден эндпоинт GET /queue"
     body = _norm(endpoint.group(1))
     gate = body.index(_norm("authorization.require_role(user_id, authorization.ROLE_CCKS_EXPERT"))
-    assert gate < body.index(_norm("repo.list_verification_queue(sort=sort, session=session)"))
+    assert gate < body.index(_norm("repo.list_verification_queue("))
     assert _norm('return {"records": records, "count": len(records), "total": total}') in body
 
 

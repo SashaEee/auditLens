@@ -195,7 +195,10 @@ def test_queue_shows_model_verdict_in_server_order_with_total(client, session):
     _create_import_schema(session)
     old = _record(session, "Старая схема", kind="fraud_scheme", conf=0.6)
     fresh = _record(session, "Свежая уязвимость", kind="vulnerability", conf=0.95)
-    _record(session, "Решённая", kind="vulnerability", conf=0.99, manual=True)
+    solved = _record(session, "Решённая", kind="vulnerability", conf=0.99, manual=True)
+    solved_fraud = _record(session, "Проверенная схема", kind="fraud_scheme", conf=0.99,
+                           manual=True)
+    _record(session, "Отклонённая находка", kind="not_confirmed", conf=1.0, manual=True)
     _record(session, "Не подтверждено", kind="not_confirmed", conf=0.2)
     session.execute(text("UPDATE loophole_record SET collected_at = '2026-09-01T10:00:00' "
                          "WHERE record_id = :id"), {"id": old})
@@ -211,8 +214,38 @@ def test_queue_shows_model_verdict_in_server_order_with_total(client, session):
     assert by_age["records"][1]["verdict_model"] == "gpt"
     by_conf = client.get(f"{API}/queue", headers=access._HEADERS, params={"sort": "conf"}).json()
     assert [r["record_id"] for r in by_conf["records"]] == [fresh, old]
+
+    vulnerabilities = client.get(f"{API}/queue", headers=access._HEADERS, params={
+        "classification": "vulnerability", "history": "false",
+    }).json()
+    assert [r["record_id"] for r in vulnerabilities["records"]] == [fresh]
+    assert vulnerabilities["total"] == 1
+    schemes = client.get(f"{API}/queue", headers=access._HEADERS, params={
+        "classification": "fraud_scheme", "history": "false",
+    }).json()
+    assert [r["record_id"] for r in schemes["records"]] == [old]
+    assert schemes["total"] == 1
+
+    vulnerability_history = client.get(f"{API}/queue", headers=access._HEADERS, params={
+        "classification": "vulnerability", "history": "true", "sort": "new",
+    }).json()
+    assert [r["record_id"] for r in vulnerability_history["records"]] == [solved]
+    scheme_history = client.get(f"{API}/queue", headers=access._HEADERS, params={
+        "classification": "fraud_scheme", "history": "true", "sort": "new",
+    }).json()
+    assert [r["record_id"] for r in scheme_history["records"]] == [solved_fraud]
+    all_history = client.get(f"{API}/queue", headers=access._HEADERS,
+                             params={"history": "true", "sort": "new"}).json()
+    assert {r["record_id"] for r in all_history["records"]} == {solved, solved_fraud}
+
     bad = client.get(f"{API}/queue", headers=access._HEADERS, params={"sort": "random"})
     assert bad.status_code == 422
+    bad_kind = client.get(f"{API}/queue", headers=access._HEADERS,
+                          params={"classification": "not_confirmed"})
+    assert bad_kind.status_code == 422
+    bad_history_sort = client.get(f"{API}/queue", headers=access._HEADERS,
+                                  params={"history": "true", "sort": "conf"})
+    assert bad_history_sort.status_code == 422
 
 
 def test_new_findings_card_matches_the_seven_day_period_filter(client, session):
@@ -249,6 +282,42 @@ def test_expert_decision_is_journaled_with_previous_verdict(client, session):
     assert decision["decided_by"] == access._USERNAME
     assert (decision["previous"], decision["decision"]) == ("vulnerability", "fraud_scheme")
     assert decision["comment"] == "Схема обмана" and decision["source"] == "queue"
+
+    correction = client.post(f"{API}/records/verdict", headers=access._HEADERS, json={
+        "record_ids": [record_id], "classification": "not_confirmed",
+        "comment": "После повторной проверки признаков нет", "source": "history",
+    })
+    assert correction.status_code == 200
+    card = client.get(f"{API}/records/{record_id}/content", headers=access._HEADERS).json()
+    first, second = card["expert_decisions"]
+    assert first["comment"] == "Схема обмана" and first["source"] == "queue"
+    assert second["decided_by"] == access._USERNAME and second["source"] == "history"
+    assert (second["previous"], second["decision"]) == ("fraud_scheme", "not_confirmed")
+    assert second["comment"] == "После повторной проверки признаков нет"
+    for classification in ("vulnerability", "fraud_scheme"):
+        history = client.get(f"{API}/queue", headers=access._HEADERS, params={
+            "classification": classification, "history": "true",
+        }).json()
+        assert all(r["record_id"] != record_id for r in history["records"])
+
+    restored = client.post(f"{API}/records/verdict", headers=access._HEADERS, json={
+        "record_ids": [record_id], "classification": "vulnerability",
+        "comment": "Механизм подтверждён дополнительными данными", "source": "history",
+    })
+    assert restored.status_code == 200
+    card = client.get(f"{API}/records/{record_id}/content", headers=access._HEADERS).json()
+    assert [d["comment"] for d in card["expert_decisions"]] == [
+        "Схема обмана", "После повторной проверки признаков нет",
+        "Механизм подтверждён дополнительными данными",
+    ]
+    assert [d["previous"] for d in card["expert_decisions"]] == [
+        "vulnerability", "fraud_scheme", "not_confirmed",
+    ]
+    vulnerability_history = client.get(f"{API}/queue", headers=access._HEADERS, params={
+        "classification": "vulnerability", "history": "true", "sort": "new",
+    }).json()
+    assert vulnerability_history["records"][0]["record_id"] == record_id
+
     bad = client.post(f"{API}/records/verdict", headers=access._HEADERS, json={
         "record_ids": [record_id], "classification": "not_confirmed", "source": "hack"})
     assert bad.status_code == 422

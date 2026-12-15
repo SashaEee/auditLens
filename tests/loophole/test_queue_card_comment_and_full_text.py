@@ -88,7 +88,8 @@ def test_catalog_verdict_button_resets_foreign_draft():
     черновик записи A попал бы в вердикт записи B, открытой из каталога.
     """
     jsx = _norm(_jsx())
-    assert _norm('() => { setMarkComment(""); setVerdictModal({record: r}); }') in jsx
+    assert _norm('setMarkComment("");') in jsx
+    assert _norm('setVerdictModal({record: r, source: ctx === "queue" ? "history" : "base"});') in jsx
 
 
 def test_comment_resets_and_content_reloads_on_record_change():

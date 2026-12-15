@@ -794,7 +794,7 @@ def test_tabs_dates_and_internal_trust_match_final_contract(browser: Browser):
     page = _open(browser)
     try:
         tabs = [text.split("\n")[0].strip() for text in page.get_by_role("tab").all_inner_texts()]
-        assert tabs == ["База", "Исследовать", "Очередь"]
+        assert tabs == ["База", "Исследовать", "Очередь лазеек", "Очередь схем"]
         assert page.get_by_role("tab", name="База").get_attribute("aria-selected") == "true"
         # Администрирование — кнопка «Доступ», не вкладка.
         assert page.get_by_role("button", name="Доступ").is_visible()
@@ -827,11 +827,11 @@ def test_tablist_keyboard_navigation_wraps_selects_and_focuses(browser: Browser)
     try:
         page.get_by_role("tab", name="База").focus()
         page.keyboard.press("ArrowLeft")
-        page.wait_for_function(active.format("lp-tab-queue"))
+        page.wait_for_function(active.format("lp-tab-queue_schemes"))
         page.keyboard.press("ArrowRight")
         page.wait_for_function(active.format("lp-tab-catalog"))
         page.keyboard.press("End")
-        page.wait_for_function(active.format("lp-tab-queue"))
+        page.wait_for_function(active.format("lp-tab-queue_schemes"))
         page.keyboard.press("Home")
         page.wait_for_function(active.format("lp-tab-catalog"))
         page.keyboard.press("ArrowDown")
@@ -847,7 +847,7 @@ def test_every_tab_controls_one_labelled_panel_including_denied_states(browser: 
     page = _open(browser)
     try:
         for context_id, name in (("catalog", "База"), ("ai_research", "Исследовать"),
-                                 ("queue", "Очередь")):
+                                 ("queue", "Очередь лазеек"), ("queue_schemes", "Очередь схем")):
             tab = page.get_by_role("tab", name=name)
             panel_id = tab.get_attribute("aria-controls")
             assert panel_id == f"lp-panel-{context_id}"
@@ -862,7 +862,7 @@ def test_every_tab_controls_one_labelled_panel_including_denied_states(browser: 
 
     denied_page = _open(browser, deny_protected=True)
     try:
-        denied_page.get_by_role("tab", name="Очередь").click()
+        denied_page.get_by_role("tab", name="Очередь лазеек").click()
         denied_page.get_by_role("heading", name="Нет доступа к очереди верификации").wait_for(
             state="visible")
         panel = denied_page.locator("#lp-panel-queue")
@@ -888,9 +888,11 @@ def test_roleless_base_contexts_switch_without_queue_or_admin(browser: Browser):
         research.click()
         page.get_by_label("Сообщение аналитику").wait_for(state="visible")
 
-        assert page.get_by_role("tab", name="Очередь").count() == 0
+        assert page.get_by_role("tab", name="Очередь лазеек").count() == 0
+        assert page.get_by_role("tab", name="Очередь схем").count() == 0
         assert page.get_by_role("button", name="Доступ").count() == 0
         assert page.locator("#lp-panel-queue").count() == 0
+        assert page.locator("#lp-panel-queue_schemes").count() == 0
         assert page.locator("#lp-panel-admin").count() == 0
     finally:
         page.close()
@@ -1031,7 +1033,7 @@ def test_secondary_surfaces_use_final_board_composition(browser: Browser):
         assert len(columns.split()) == 2
         assert page.get_by_role("heading", name="Мои исследования").is_visible()
 
-        page.get_by_role("tab", name="Очередь").click()
+        page.get_by_role("tab", name="Очередь лазеек").click()
         page.locator(".lp-qsplit").wait_for(state="visible")
         columns = page.locator(".lp-qsplit").evaluate(
             "element => getComputedStyle(element).gridTemplateColumns")
