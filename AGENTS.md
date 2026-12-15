@@ -90,6 +90,10 @@ src/bank_audit/
 - `workspace/` — рантайм-артефакты (raw-выгрузки, отчёты), не код.
 - `.worktrees/`, `_bmad/`, `docs/loophole/bmad/` — рабочие ветки и BMAD-артефакты
   планирования; в код не ходят.
+- `docs/loophole/openspec/` — спецификации OpenSpec модуля «Лазейки» (`openspec/specs/` —
+  текущее поведение, `openspec/changes/` — планируемые изменения); контекст —
+  `openspec/config.yaml`. CLI-команды openspec из корня репозитория корень не находят:
+  запускать с cwd `docs/loophole` либо с флагом `--store auditlens-loophole`.
 - `demo/responses/`, `scripts/golden_*` — демо и golden-run для проверки качества.
 
 ## 4. Команды
@@ -286,3 +290,9 @@ auditlens quality                      # data-quality чеки
 - [2026-09-08] Проблема: отключение core.autocrlf только для diff-check превращает CRLF
   рабочей копии в ложные trailing whitespace → Решение: запускать git diff --check
   с настройками репозитория, не менять нормализацию строк ради подавления предупреждений.
+- [2026-12-14] Проблема: сборка Dockerfile падала на `playwright install` с
+  `libatomic.so.1: cannot open shared object file` в `python:3.12-slim` (trixie)
+  → Решение: пакет `libatomic1` добавлен в системные зависимости первого слоя.
+- [2026-12-14] Проблема: на Windows (`core.autocrlf=true`) контейнер падал с
+  `env: 'bash\r': No such file or directory` из-за CRLF в `docker/entrypoint.sh`
+  → Решение: нормализация `sed -i 's/\r$//'` в `Dockerfile` после `COPY entrypoint.sh`.

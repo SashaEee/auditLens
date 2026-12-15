@@ -24,11 +24,13 @@ ENV PYTHONUNBUFFERED=1 \
 #   postgresql-client — накат миграций (entrypoint migrate);
 #   ca-certificates   — TLS к Foundation Models / источникам;
 #   curl              — HEALTHCHECK;
+#   libatomic1        — нужна bundled node от Playwright в slim-образе (trixie);
 #   fonts-*           — кириллица в PDF-экспорте (Chromium рендерит отчёт).
 RUN apt-get update && apt-get install -y --no-install-recommends \
         postgresql-client \
         ca-certificates \
         curl \
+        libatomic1 \
         fonts-dejavu \
         fonts-liberation \
     && rm -rf /var/lib/apt/lists/*
@@ -70,7 +72,8 @@ RUN pip install -e . --no-deps
 COPY config ./config
 COPY migrations ./migrations
 COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
-RUN chmod +x /usr/local/bin/entrypoint.sh
+# На Windows (core.autocrlf=true) скрипт выкачивается с CRLF — чиним shebang в Linux.
+RUN sed -i 's/\r$//' /usr/local/bin/entrypoint.sh && chmod +x /usr/local/bin/entrypoint.sh
 
 # 5) Non-root пользователь + папка эфемерных артефактов (для постоянства смонтировать
 #    volume на /app/workspace или вынести выгрузки в OBS).
