@@ -1343,28 +1343,58 @@ def _verification_decisions_by_record(
     return grouped
 
 
-_QUEUE_WHERE = ("WHERE is_loophole = TRUE "
-                "AND (verdict_model IS NULL OR verdict_model != 'manual') ")
 # Очередь — «сначала старые» (кто дольше ждёт решения) или по вероятности модели.
 _QUEUE_SORTS = {
     "old": "collected_at ASC, record_id ASC",
     "conf": "COALESCE(verdict_confidence, 0) DESC, collected_at ASC, record_id ASC",
 }
+_QUEUE_REVIEWED_AT_SQL = (
+    "COALESCE(CASE WHEN record.verdict_model = 'manual' THEN record.classified_at "
+    "ELSE (SELECT MAX(decision.decided_at) "
+    "FROM loophole_preliminary_import AS verification_import "
+    "JOIN loophole_research_candidate AS candidate "
+    "ON candidate.research_id = verification_import.research_id "
+    "AND candidate.source_id = verification_import.source_id "
+    "JOIN loophole_verification_snapshot AS snapshot "
+    "ON snapshot.candidate_id = candidate.candidate_id "
+    "JOIN loophole_verification_decision AS decision "
+    "ON decision.snapshot_id = snapshot.snapshot_id "
+    "WHERE verification_import.record_id = record.record_id) END, "
+    "record.classified_at, record.collected_at)"
+)
+_QUEUE_HISTORY_SORTS = {
+    "new": f"{_QUEUE_REVIEWED_AT_SQL} DESC, record_id DESC",
+    "old": f"{_QUEUE_REVIEWED_AT_SQL} ASC, record_id ASC",
+}
+_QUEUE_CLASSIFICATIONS = {"all", "vulnerability", "fraud_scheme"}
 
 
-def list_verification_queue(*, limit: int = 500, sort: str = "old", session=None) -> list[dict]:
-    """Очередь верификации ЦК КС: записи, помеченные лазейкой (LLM/сборщиком),
-    по которым ещё нет ручного вердикта (verdict_model != 'manual').
+def _verification_queue_scope(classification: str, history: bool) -> str:
+    if classification not in _QUEUE_CLASSIFICATIONS:
+        raise ValueError(f"unknown queue classification: {classification}")
+    reviewed = f"({_REVIEWED_SQL} OR {_ANY_DECISION_SQL})"
+    clauses = [f"({reviewed} AND record.is_loophole = TRUE)" if history else _AWAITING_SQL]
+    if classification != "all":
+        clauses.append(f"{_RECORD_TYPE_SQL} = :classification")
+    return "WHERE " + " AND ".join(clauses)
+
+
+def list_verification_queue(
+    *, limit: int = 500, sort: str = "old", classification: str = "all",
+    history: bool = False, session=None,
+) -> list[dict]:
+    """Ожидающие решения или проверенные ЦК КС записи выбранного типа.
 
     Вызывается только после server-side проверки роли ccks_expert. raw_text
     не отдаётся (payload) — как и в list_records. Решения ЦК КС прикрепляются
-    в rec["decisions"] одним батч-запросом (см.
-    _verification_decisions_by_record); у записей без решений — пустой список.
-    Вердикт модели (classification) и суть отдаются, чтобы карточка очереди
-    показывала, что предложила модель.
+    в rec["decisions"] одним батч-запросом. Вердикт модели (classification)
+    и суть отдаются, чтобы карточка показывала предложение модели и историю.
     """
-    if sort not in _QUEUE_SORTS:
+    sorts = _QUEUE_HISTORY_SORTS if history else _QUEUE_SORTS
+    if sort not in sorts:
         raise ValueError(f"unknown queue sort: {sort}")
+    where = _verification_queue_scope(classification, history)
+    reviewed_at = f", {_QUEUE_REVIEWED_AT_SQL} AS reviewed_at" if history else ""
     with _session(session) as s:
         sql = (
             f"SELECT record_id, title, url, snippet, domain, trust_score, "
@@ -1372,16 +1402,19 @@ def list_verification_queue(*, limit: int = 500, sort: str = "old", session=None
             "published_at, collected_at, classified_at, classifier_verdict_reason, "
             "classification, is_loophole, verdict_model, summary, content_status, "
             "headline, summary_doubt, bank_inferred "
-            f"FROM {schema.T_RECORD} "
-            f"{_QUEUE_WHERE}"
-            f"ORDER BY {_QUEUE_SORTS[sort]} LIMIT :limit"
+            f"{reviewed_at} "
+            f"FROM {schema.T_RECORD} AS record "
+            f"{where} "
+            f"ORDER BY {sorts[sort]} LIMIT :limit"
         )
-        records = [dict(r) for r in s.execute(text(sql), {"limit": limit}).mappings().all()]
+        params = {"limit": limit}
+        if classification != "all":
+            params["classification"] = classification
+        records = [dict(r) for r in s.execute(text(sql), params).mappings().all()]
         decisions = _verification_decisions_by_record(
             [rec["record_id"] for rec in records], session=s,
         )
-        # Копии — внутри самой очереди (без ещё одного запроса): решение
-        # эксперта можно применить к ним разом.
+        # Копии — внутри выбранного среза: решение эксперта можно применить к ним разом.
         copies = _group_copies((rec["record_id"], rec.get("snippet")) for rec in records)
         for rec in records:
             rec["decisions"] = decisions.get(rec["record_id"], [])
@@ -1390,11 +1423,15 @@ def list_verification_queue(*, limit: int = 500, sort: str = "old", session=None
         return records
 
 
-def count_verification_queue(*, session=None) -> int:
-    """Сколько записей ждут решения ЦК КС — без лимита выдачи очереди."""
+def count_verification_queue(
+    *, classification: str = "all", history: bool = False, session=None,
+) -> int:
+    """Сколько записей в выбранной очереди или истории — без лимита выдачи."""
+    where = _verification_queue_scope(classification, history)
+    params = {} if classification == "all" else {"classification": classification}
     with _session(session) as s:
         return int(s.execute(
-            text(f"SELECT COUNT(*) FROM {schema.T_RECORD} {_QUEUE_WHERE}")
+            text(f"SELECT COUNT(*) FROM {schema.T_RECORD} AS record {where}"), params,
         ).scalar_one())
 
 

@@ -96,20 +96,29 @@ def list_contexts(
 @router.get("/queue")
 def verification_queue(
     sort: str = "old",
+    classification: str = "all",
+    history: bool = False,
     user_id: str = Depends(get_user_id),
     session=Depends(get_session),
 ):
-    """Очередь верификации ЦК КС. Роль перечитывается из БД на каждый запрос:
-    при отказе данные очереди не возвращаются. ``sort``: old — кто дольше ждёт,
-    conf — по вероятности модели; ``total`` — все ждущие решения без лимита."""
+    """Очередь или история верификации ЦК КС с серверным фильтром типа.
+
+    Роль перечитывается из БД на каждый запрос. ``sort``: old — кто дольше
+    ждёт, conf — по вероятности модели; в истории new/old — по дате проверки.
+    ``total`` — все записи выбранного среза без лимита выдачи.
+    """
     authorization.require_role(
         user_id, authorization.ROLE_CCKS_EXPERT, action="queue_access", session=session,
     )
     try:
-        records = repo.list_verification_queue(sort=sort, session=session)
+        records = repo.list_verification_queue(
+            sort=sort, classification=classification, history=history, session=session,
+        )
+        total = repo.count_verification_queue(
+            classification=classification, history=history, session=session,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    total = repo.count_verification_queue(session=session)
     return {"records": records, "count": len(records), "total": total}
 
 
@@ -694,8 +703,8 @@ class VerdictRequest(BaseModel):
         default=None, pattern="^(vulnerability|fraud_scheme|not_confirmed)$",
     )
     comment: str | None = None
-    # Откуда решение: очередь ЦК КС, смена вердикта в базе или копии записи.
-    source: str | None = Field(default=None, pattern="^(queue|base|copies)$")
+    # Откуда решение: очередь ЦК КС, история проверки, смена вердикта в базе или копии записи.
+    source: str | None = Field(default=None, pattern="^(queue|base|copies|history)$")
 
     @model_validator(mode="after")
     def resolve_classification(self):
@@ -776,6 +785,7 @@ def mark_verdict(
             "is_loophole": body.is_loophole,
             "classification": body.classification,
             "comment": body.comment,
+            "source": body.source,
         },
         session=session,
     )
