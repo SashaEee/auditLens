@@ -502,8 +502,11 @@ def test_load_queue_passes_filters_to_url_search_params():
     """Контракт loadQueue: period_from/period_to/q_title/q_text/participant уходят в
     URLSearchParams обеих веток; participant — только в read-only режимах."""
     body = _norm(_between(_jsx(), "const loadQueue = useCallback(async () => {", "}, []);"))
-    for key in ("period_from", "period_to", "q_title", "q_text", "participant"):
+    for key in ("period_from", "period_to", "q_text", "participant"):
         assert f'params.set("{key}"' in body, key
+    # Поиска по наименованию в панели нет (правка по приёмке 16.12.2026): серверный параметр
+    # остаётся, интерфейс его не отправляет.
+    assert 'params.set("q_title"' not in body
     guard = body.index('params.set("participant"')
     assert "rejected||queueFilterRef.current.history" in body[:guard]
 
@@ -516,9 +519,10 @@ def test_queue_filter_panel_fields_and_visibility_rules():
     source = _jsx()
     raw = _between(source, "  // Сортировка по дате публикации", "const queuePanel = (")
     panel = _norm(raw)
-    for label in ("Наименование", "Текст", "Дата публикации", ">с<", ">по<", "Участник ЦК",
+    for label in ("Текст", "Дата публикации", ">с<", ">по<", "Участник ЦК",
                   "Все участники", 'aria-label="Фильтры очереди"'):
         assert _norm(label) in panel, label
+    assert "Наименование" not in panel        # поиска по наименованию в панели нет
     assert '"Без авторизации" : (p.name || p.user_id)' in source      # anonymous в подписи участника
     # Панель собрана из компонентов фильтров DESIGN.md (§5), а не из собственных стилей.
     for component in ('className="lp-card lp-fhead lp-qfilter"', 'className="lp-srow"',
@@ -627,5 +631,4 @@ def test_queue_text_field_is_live_from_three_chars():
     assert 'value={queueTextDraft} onChange={e => setQueueTextDraft(e.target.value)}' in source
     assert "typed.length >= 3 ? typed : \"\"" in source
     assert "setTimeout(() => applyQueueFilters({q_text: next}), 350)" in source
-    title = re.search(r'<input ref=\{queueTitleRef\}[^>]*>', source).group(0)
-    assert "onBlur={blurQueueText(\"q_title\")} onKeyDown={commitQueueText}" in title
+    assert '<input ref={queueTextRef} type="search" value={queueTextDraft}' in source   # «/» ведёт в «Текст»

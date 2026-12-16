@@ -1115,48 +1115,41 @@ def _pick_participant(page, panel_id, text, choice):
     return field
 
 
-def test_queue_filters_panel_commits_text_on_enter_or_blur_and_resets(browser):
-    """«Панель в ожидающей очереди»: «Наименование», «Текст» и период есть, «Участника ЦК»
-    и сброса нет. «Применение текстового фильтра» — Enter даёт один запрос с q_title
-    (не на каждый символ); «Ввод без Enter» — одна фиксация по blur; «Сброс» очищает всё."""
+def test_queue_filters_panel_live_text_search_and_resets(browser):
+    """Панель в ожидающей очереди: поля «Текст» и период, без «Наименования»; «/» фокусирует
+    «Текст»; три символа — один запрос с q_text (не на каждый символ); «Сброс» очищает всё."""
     page = _open(browser)
     page.get_by_role("tab", name=re.compile("Очередь лазеек")).click()
     panel = page.locator("#lp-panel-queue")
     filters = _queue_filters(page, "lp-panel-queue")
-    for label in ("Наименование", "Текст", "Дата публикации — с", "Дата публикации — по"):
+    for label in ("Текст", "Дата публикации — с", "Дата публикации — по"):
         expect(filters.get_by_label(label)).to_be_visible()
+    expect(filters.get_by_text("Наименование")).to_have_count(0)
     expect(filters.get_by_label("Участник ЦК")).to_have_count(0)
     expect(filters.get_by_role("button", name="Сбросить фильтры")).to_have_count(0)
     expect(panel.locator(".lp-qi")).to_have_count(1)
 
+    page.keyboard.press("/")
+    text = filters.get_by_label("Текст")
+    expect(text).to_be_focused()
     before = len(_calls(page, r"/queue\?"))
-    title = filters.get_by_label("Наименование")
-    title.fill("кэшбэк")
-    title.press("Enter")
-    page.wait_for_timeout(250)
+    text.type("кэ", delay=40)                                       # два символа — без запроса
+    page.wait_for_timeout(600)
+    assert len(_calls(page, r"/queue\?")) == before
+    text.type("ш", delay=40)                                       # третий символ
+    page.wait_for_timeout(600)
     calls = _calls(page, r"/queue\?")
-    assert len(calls) == before + 1                                  # один запрос, не на каждый символ
-    assert "q_title=" in calls[-1]["url"] and "кэшбэк" in unquote(calls[-1]["url"])
-    expect(panel.locator(".lp-qi")).to_have_count(1)
+    assert len(calls) == before + 1 and "q_text=" in unquote(calls[-1]["url"])
     expect(filters.get_by_role("button", name="Сбросить фильтры")).to_be_visible()
-    expect(filters.locator(".lp-fchip")).to_contain_text(["«кэшбэк»"])      # чип активного фильтра
-
-    title.fill("своими")                                             # без Enter — фиксация по blur
-    title.press("Tab")
-    page.wait_for_timeout(250)
-    calls = _calls(page, r"/queue\?")
-    assert len(calls) == before + 2 and "своими" in unquote(calls[-1]["url"])
-    expect(panel.locator(".lp-qi")).to_contain_text("Кэшбэк за переводы")
+    expect(filters.locator(".lp-fchip")).to_contain_text(["«кэш»"])
 
     filters.get_by_role("button", name="Сбросить фильтры").click()
     page.wait_for_timeout(250)
-    assert "q_title=" not in _calls(page, r"/queue\?")[-1]["url"]
+    assert "q_text=" not in _calls(page, r"/queue\?")[-1]["url"]
     expect(filters.get_by_role("button", name="Сбросить фильтры")).to_have_count(0)
-    expect(filters.get_by_label("Наименование")).to_have_value("")
-    expect(filters.locator(".lp-fchip")).to_have_count(0)
+    expect(text).to_have_value("")
     assert not page._lp_errors
     page.close()
-
 
 def test_queue_filters_survive_history_and_participant_resets_in_awaiting(browser):
     """«Переключение истории сохраняет фильтры»: период уходит и в историю; «Участник ЦК»
@@ -1300,11 +1293,11 @@ def test_queue_filter_change_ignores_late_answer_of_previous_filter(browser):
     panel = page.locator("#lp-panel-queue")
     expect(panel.locator(".lp-qi")).to_have_count(1)
     filters = _queue_filters(page, "lp-panel-queue")
-    title = filters.get_by_label("Наименование")
-    title.fill("кэшбэк")
-    title.press("Enter")                                   # ответ №1 — с записью
-    title.fill("подмена")                                  # в «Очереди лазеек» пусто
-    title.press("Enter")                                   # ответ №2 — пустой
+    text = filters.get_by_label("Текст")
+    text.type("кэш", delay=40)                              # ответ №1 — с записью (slowQueue)
+    text.type("бэк сбп", delay=40)                          # «кэшбэк сбп» — ответ №2
+    text.fill("")                                          # сброс текста — ответ №3
+    text.type("подмен", delay=40)                           # в «Очереди лазеек» пусто — ответ №4
     page.wait_for_timeout(900)                             # оба медленных ответа пришли
     expect(panel.locator(".lp-state-t")).to_have_text("Ничего не найдено по заданным фильтрам")
     expect(panel).not_to_contain_text("Кэшбэк за переводы")
@@ -1346,28 +1339,26 @@ def test_queue_filter_panel_and_order_segment_fit_their_containers(browser):
         page.close()
 
 
-def test_queue_filter_chip_drops_one_filter_and_slash_focuses_title(browser):
+def test_queue_filter_chip_drops_one_filter_and_slash_focuses_text(browser):
     """Чип активного фильтра убирает только его (остальные остаются); «/» в очереди
-    фокусирует «Наименование» — как поиск общей базы (DESIGN.md §7)."""
+    фокусирует «Текст» — как поиск общей базы (DESIGN.md §7)."""
     page = _open(browser)
     page.get_by_role("tab", name=re.compile("Очередь лазеек")).click()
     filters = _queue_filters(page, "lp-panel-queue")
-    filters.get_by_label("Наименование").fill("кэшбэк")
-    filters.get_by_label("Наименование").press("Enter")
+    filters.get_by_label("Текст").type("обсужд")                      # живой поиск
     filters.get_by_label("Дата публикации — с").fill("2026-09-01")
-    page.wait_for_timeout(250)
+    page.wait_for_timeout(700)
     expect(filters.locator(".lp-fchip")).to_have_count(2)
-    filters.get_by_role("button", name="Убрать фильтр «кэшбэк»").click()
+    filters.get_by_role("button", name="Убрать фильтр «обсужд»").click()
     page.wait_for_timeout(250)
     last = _calls(page, r"/queue\?")[-1]["url"]
-    assert "q_title=" not in last and "period_from=2026-09-01" in last
+    assert "q_text=" not in last and "period_from=2026-09-01" in last
     expect(filters.locator(".lp-fchip")).to_have_count(1)
-    expect(filters.get_by_label("Наименование")).to_have_value("")
+    expect(filters.get_by_label("Текст")).to_have_value("")
     page.keyboard.press("/")
-    expect(filters.get_by_label("Наименование")).to_be_focused()
+    expect(filters.get_by_label("Текст")).to_be_focused()
     assert not page._lp_errors
     page.close()
-
 
 def test_queue_filters_hide_behind_button_on_phone_while_chips_stay_visible(browser):
     """≤672 (DESIGN.md §5): строка контролов уходит за кнопку «Фильтры · N», поиск остаётся,
@@ -1375,13 +1366,12 @@ def test_queue_filters_hide_behind_button_on_phone_while_chips_stay_visible(brow
     page = _open(browser, width=390)
     page.get_by_role("tab", name=re.compile("Очередь лазеек")).click()
     filters = _queue_filters(page, "lp-panel-queue")
-    title = filters.get_by_label("Наименование")
-    expect(title).to_be_visible()
+    text = filters.get_by_label("Текст")
+    expect(text).to_be_visible()
     expect(filters.get_by_label("Дата публикации — с")).to_be_hidden()
     button = filters.get_by_role("button", name=re.compile("^Фильтры"))
     expect(button).to_be_visible()
-    title.fill("кэшбэк")
-    title.press("Enter")
+    text.type("кэш", delay=40)
     page.wait_for_timeout(250)
     expect(button).to_contain_text("Фильтры · 1")
     expect(filters.locator(".lp-fchip")).to_be_visible()           # чипы видны без раскрытия

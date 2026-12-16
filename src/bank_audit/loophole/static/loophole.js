@@ -1,4 +1,4 @@
-/* Собрано из loophole.jsx (sha256 b4702862c1c642c7ce15399d036a0553d8b15bb9a5ea8f663a923f3f0358826a). Не править вручную: node scripts/build_loophole_js.mjs */
+/* Собрано из loophole.jsx (sha256 346479cbbe2a20d018d699fb572b87d16c94adc7da1e3833f661aed7f3e66260). Не править вручную: node scripts/build_loophole_js.mjs */
 /* loophole.jsx — вкладка «Уязвимости» в системе AuditLens: база (сводка, фильтры,
    список и карточка записи, Excel, аудит-дела), исследование агента одной
    колонкой, очередь решений ЦК КС и панель «Доступ». Права решает сервер. */
@@ -14,7 +14,6 @@ const API = "/api/loophole";
 const QUEUE_FILTERS_EMPTY = Object.freeze({
   period_from: "",
   period_to: "",
-  q_title: "",
   q_text: "",
   participant: ""
 });
@@ -702,9 +701,9 @@ function LoopholeApp() {
   const [queueFilters, setQueueFilters] = useState({
     ...QUEUE_FILTERS_EMPTY
   });
-  const queueFiltersActive = !!(queueFilters.period_from || queueFilters.period_to || queueFilters.q_title.trim() || queueFilters.q_text.trim() || queueFilters.participant);
+  const queueFiltersActive = !!(queueFilters.period_from || queueFilters.period_to || queueFilters.q_text.trim() || queueFilters.participant);
   const [queueParticipants, setQueueParticipants] = useState(null); // null — ещё не запрошен
-  const queueTitleRef = useRef(null); // «/» в очереди фокусирует «Наименование»
+  const queueTextRef = useRef(null); // «/» в очереди фокусирует «Текст»
   const [queueFiltersOpen, setQueueFiltersOpen] = useState(false); // «Фильтры» за кнопкой на ≤672
   // Поле «Участник ЦК»: текст поиска (логин или ФИО) и подсвеченный пункт подсказок.
   const participantLabel = p => p.user_id === "anonymous" ? "Без авторизации" : p.name || p.user_id;
@@ -1335,7 +1334,6 @@ function LoopholeApp() {
       const filters = queueFiltersRef.current;
       if (filters.period_from) params.set("period_from", filters.period_from);
       if (filters.period_to) params.set("period_to", filters.period_to);
-      if (filters.q_title.trim()) params.set("q_title", filters.q_title.trim());
       if (filters.q_text.trim()) params.set("q_text", filters.q_text.trim());
       if ((rejected || queueFilterRef.current.history) && filters.participant) {
         params.set("participant", filters.participant);
@@ -3115,7 +3113,7 @@ function LoopholeApp() {
           moveQueue(-1);
         } else if (e.key === "/") {
           e.preventDefault();
-          if (queueTitleRef.current) queueTitleRef.current.focus();
+          if (queueTextRef.current) queueTextRef.current.focus();
         } else if (["1", "2", "3"].includes(e.key) && qSel && canMarkVerdict && !queueReadOnly) {
           setDraft(qSel.record_id, {
             cls: ["vulnerability", "fraud_scheme", "not_confirmed"][Number(e.key) - 1]
@@ -4104,23 +4102,10 @@ function LoopholeApp() {
   // (40 px, иконка, «/»), строкой контролов .lp-frow (.lp-period, .lp-dd), которая на ≤672
   // уходит за кнопку .lp-fbtn, и чипами активных фильтров .lp-fchip со сбросом. Подписи
   // полей — типографика .lp-period (12 px, --ink-3). Скрывается только при отказе в
-  // доступе: иначе при пустой выборке пользователь не смог бы изменить фильтр. Текстовые
-  // поля фиксируются по Enter или потере фокуса и только при изменении — запроса на
-  // каждый символ нет (uncontrolled + key по зафиксированному значению).
-  const commitQueueText = e => {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      e.currentTarget.blur();
-    }
-  };
-  const blurQueueText = key => e => {
-    const value = e.currentTarget.value;
-    if (value !== queueFilters[key]) applyQueueFilters({
-      [key]: value
-    });
-  };
+  // доступе: иначе при пустой выборке пользователь не смог бы изменить фильтр. «Текст» —
+  // живой поиск от трёх символов (350 мс); поиска по наименованию в панели нет (правка
+  // по приёмке 16.12.2026: серверный параметр q_title остаётся, интерфейс его не шлёт).
   const queueFilterChips = [];
-  if (queueFilters.q_title.trim()) queueFilterChips.push(["q_title", `«${queueFilters.q_title.trim()}»`]);
   if (queueFilters.q_text.trim()) queueFilterChips.push(["q_text", `«${queueFilters.q_text.trim()}»`]);
   if (queueFilters.period_from || queueFilters.period_to) {
     queueFilterChips.push(["period", `${queueFilters.period_from ? fmtDay(queueFilters.period_from) : "…"} — ${queueFilters.period_to ? fmtDay(queueFilters.period_to) : "…"}`]);
@@ -4160,36 +4145,20 @@ function LoopholeApp() {
     className: "lp-qf lp-qf-grow"
   }, /*#__PURE__*/React.createElement("span", {
     className: "lp-qf-l"
-  }, "\u041D\u0430\u0438\u043C\u0435\u043D\u043E\u0432\u0430\u043D\u0438\u0435"), /*#__PURE__*/React.createElement("span", {
-    className: "lp-search"
-  }, /*#__PURE__*/React.createElement(Icon, {
-    name: "search"
-  }), /*#__PURE__*/React.createElement("input", {
-    ref: queueTitleRef,
-    type: "search",
-    key: "t:" + queueFilters.q_title,
-    defaultValue: queueFilters.q_title,
-    onBlur: blurQueueText("q_title"),
-    onKeyDown: commitQueueText,
-    placeholder: "\xAB\u043A\u044D\u0448\u0431\u044D\u043A\xBB, \xAB\u0421\u0411\u041F\xBB \u2014 \u0437\u0430\u0433\u043E\u043B\u043E\u0432\u043E\u043A \u0438\u043B\u0438 \u043D\u0430\u0437\u0432\u0430\u043D\u0438\u0435",
-    autoComplete: "off"
-  }), /*#__PURE__*/React.createElement("span", {
-    className: "lp-kbd",
-    "aria-hidden": "true"
-  }, "/"))), /*#__PURE__*/React.createElement("label", {
-    className: "lp-qf lp-qf-grow"
-  }, /*#__PURE__*/React.createElement("span", {
-    className: "lp-qf-l"
   }, "\u0422\u0435\u043A\u0441\u0442"), /*#__PURE__*/React.createElement("span", {
     className: "lp-search"
   }, /*#__PURE__*/React.createElement(Icon, {
     name: "search"
   }), /*#__PURE__*/React.createElement("input", {
+    ref: queueTextRef,
     type: "search",
     value: queueTextDraft,
     onChange: e => setQueueTextDraft(e.target.value),
-    placeholder: "\xAB\u0441\u043A\u0440\u044B\u0442\u0430\u044F \u043A\u043E\u043C\u0438\u0441\u0441\u0438\u044F\xBB, \xAB\u0441\u0430\u043C\u043E\u0437\u0430\u043F\u0440\u0435\u0442\xBB \u2014 \u043E\u0442 3 \u0441\u0438\u043C\u0432\u043E\u043B\u043E\u0432 \u0438\u0449\u0435\u043C \u043F\u043E \u043C\u0435\u0440\u0435 \u0432\u0432\u043E\u0434\u0430"
-  }))), /*#__PURE__*/React.createElement("button", {
+    placeholder: "\u041F\u043E\u0438\u0441\u043A \u043F\u043E \u0442\u0435\u043A\u0441\u0442\u0443 \u043F\u043E\u0441\u0442\u0430: \xAB\u0441\u043A\u0440\u044B\u0442\u0430\u044F \u043A\u043E\u043C\u0438\u0441\u0441\u0438\u044F\xBB, \xAB\u0441\u0430\u043C\u043E\u0437\u0430\u043F\u0440\u0435\u0442\xBB \u2014 \u043E\u0442 3 \u0441\u0438\u043C\u0432\u043E\u043B\u043E\u0432"
+  }), /*#__PURE__*/React.createElement("span", {
+    className: "lp-kbd",
+    "aria-hidden": "true"
+  }, "/"))), /*#__PURE__*/React.createElement("button", {
     type: "button",
     className: "lp-btn lp-fbtn",
     "aria-expanded": queueFiltersOpen,

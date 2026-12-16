@@ -5,7 +5,7 @@ const { useState, useEffect, useRef, useCallback, useMemo } = React;
 
 const API = "/api/loophole";
 // Пустые фильтры очереди — общий источник для ref, state и сброса.
-const QUEUE_FILTERS_EMPTY = Object.freeze({period_from: "", period_to: "", q_title: "", q_text: "", participant: ""});
+const QUEUE_FILTERS_EMPTY = Object.freeze({period_from: "", period_to: "", q_text: "", participant: ""});
 
 // Размер страницы общей базы (дублирует верхнюю границу limit на бэкенде).
 const PAGE_SIZE = 50;
@@ -579,9 +579,9 @@ function LoopholeApp() {
   const queueFiltersRef = useRef({...QUEUE_FILTERS_EMPTY});
   const [queueFilters, setQueueFilters] = useState({...QUEUE_FILTERS_EMPTY});
   const queueFiltersActive = !!(queueFilters.period_from || queueFilters.period_to
-    || queueFilters.q_title.trim() || queueFilters.q_text.trim() || queueFilters.participant);
+    || queueFilters.q_text.trim() || queueFilters.participant);
   const [queueParticipants, setQueueParticipants] = useState(null);   // null — ещё не запрошен
-  const queueTitleRef = useRef(null);                  // «/» в очереди фокусирует «Наименование»
+  const queueTextRef = useRef(null);                   // «/» в очереди фокусирует «Текст»
   const [queueFiltersOpen, setQueueFiltersOpen] = useState(false);   // «Фильтры» за кнопкой на ≤672
   // Поле «Участник ЦК»: текст поиска (логин или ФИО) и подсвеченный пункт подсказок.
   const participantLabel = (p) => p.user_id === "anonymous" ? "Без авторизации" : (p.name || p.user_id);
@@ -1141,7 +1141,6 @@ function LoopholeApp() {
       const filters = queueFiltersRef.current;
       if (filters.period_from) params.set("period_from", filters.period_from);
       if (filters.period_to) params.set("period_to", filters.period_to);
-      if (filters.q_title.trim()) params.set("q_title", filters.q_title.trim());
       if (filters.q_text.trim()) params.set("q_text", filters.q_text.trim());
       if ((rejected || queueFilterRef.current.history) && filters.participant) {
         params.set("participant", filters.participant);
@@ -2676,7 +2675,7 @@ function LoopholeApp() {
       if (isQueueView) {
         if (key === "j" || key === "о") { e.preventDefault(); moveQueue(1); }
         else if (key === "k" || key === "л") { e.preventDefault(); moveQueue(-1); }
-        else if (e.key === "/") { e.preventDefault(); if (queueTitleRef.current) queueTitleRef.current.focus(); }
+        else if (e.key === "/") { e.preventDefault(); if (queueTextRef.current) queueTextRef.current.focus(); }
         else if (["1", "2", "3"].includes(e.key) && qSel && canMarkVerdict && !queueReadOnly) {
           setDraft(qSel.record_id, {cls: ["vulnerability", "fraud_scheme", "not_confirmed"][Number(e.key) - 1]});
         }
@@ -3403,18 +3402,10 @@ function LoopholeApp() {
   // (40 px, иконка, «/»), строкой контролов .lp-frow (.lp-period, .lp-dd), которая на ≤672
   // уходит за кнопку .lp-fbtn, и чипами активных фильтров .lp-fchip со сбросом. Подписи
   // полей — типографика .lp-period (12 px, --ink-3). Скрывается только при отказе в
-  // доступе: иначе при пустой выборке пользователь не смог бы изменить фильтр. Текстовые
-  // поля фиксируются по Enter или потере фокуса и только при изменении — запроса на
-  // каждый символ нет (uncontrolled + key по зафиксированному значению).
-  const commitQueueText = (e) => {
-    if (e.key === "Enter") { e.preventDefault(); e.currentTarget.blur(); }
-  };
-  const blurQueueText = (key) => (e) => {
-    const value = e.currentTarget.value;
-    if (value !== queueFilters[key]) applyQueueFilters({[key]: value});
-  };
+  // доступе: иначе при пустой выборке пользователь не смог бы изменить фильтр. «Текст» —
+  // живой поиск от трёх символов (350 мс); поиска по наименованию в панели нет (правка
+  // по приёмке 16.12.2026: серверный параметр q_title остаётся, интерфейс его не шлёт).
   const queueFilterChips = [];
-  if (queueFilters.q_title.trim()) queueFilterChips.push(["q_title", `«${queueFilters.q_title.trim()}»`]);
   if (queueFilters.q_text.trim()) queueFilterChips.push(["q_text", `«${queueFilters.q_text.trim()}»`]);
   if (queueFilters.period_from || queueFilters.period_to) {
     queueFilterChips.push(["period", `${queueFilters.period_from ? fmtDay(queueFilters.period_from) : "…"} — ${queueFilters.period_to ? fmtDay(queueFilters.period_to) : "…"}`]);
@@ -3448,21 +3439,12 @@ function LoopholeApp() {
     <div className="lp-card lp-fhead lp-qfilter" role="search" aria-label="Фильтры очереди">
       <div className="lp-srow">
         <label className="lp-qf lp-qf-grow">
-          <span className="lp-qf-l">Наименование</span>
-          <span className="lp-search">
-            <Icon name="search" />
-            <input ref={queueTitleRef} type="search" key={"t:" + queueFilters.q_title} defaultValue={queueFilters.q_title}
-                   onBlur={blurQueueText("q_title")} onKeyDown={commitQueueText}
-                   placeholder="«кэшбэк», «СБП» — заголовок или название" autoComplete="off" />
-            <span className="lp-kbd" aria-hidden="true">/</span>
-          </span>
-        </label>
-        <label className="lp-qf lp-qf-grow">
           <span className="lp-qf-l">Текст</span>
           <span className="lp-search">
             <Icon name="search" />
-            <input type="search" value={queueTextDraft} onChange={e => setQueueTextDraft(e.target.value)}
-                   placeholder="«скрытая комиссия», «самозапрет» — от 3 символов ищем по мере ввода" />
+            <input ref={queueTextRef} type="search" value={queueTextDraft} onChange={e => setQueueTextDraft(e.target.value)}
+                   placeholder="Поиск по тексту поста: «скрытая комиссия», «самозапрет» — от 3 символов" />
+            <span className="lp-kbd" aria-hidden="true">/</span>
           </span>
         </label>
         <button type="button" className="lp-btn lp-fbtn" aria-expanded={queueFiltersOpen}
