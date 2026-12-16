@@ -82,8 +82,13 @@ const REJECTED_RECORD = Object.assign({}, RECS[3], {
   is_loophole: false, verdict_model: "manual", verdict_confidence: 1.0, awaiting: false, reviewed: true,
   copy_ids: [], classified_at: "2026-09-26T10:00:00+03:00",
 });
+const SNAPSHOT_SCHEME = Object.assign({}, RECS[0], {
+  record_id: 8, title: "Схема подтверждена по снимку", classification: "fraud_scheme",
+  verdict_model: "research_preliminary", awaiting: false, reviewed: true, copy_ids: [],
+  reviewed_at: "2026-09-27T10:00:00+03:00",
+});
 const QUEUE_ROWS = RECS.concat([REVIEWED_SCHEME], window.__cfg.rich ? [DUPLICATE_VULNERABILITY] : []);
-const ALL_ROWS = QUEUE_ROWS.concat([REJECTED_RECORD]);
+const ALL_ROWS = QUEUE_ROWS.concat([REJECTED_RECORD, SNAPSHOT_SCHEME]);
 const J = (v, s = 200) => new Response(JSON.stringify(v), {status: s, headers: {"Content-Type": "application/json"}});
 const SSE = events => new Response(events.map(([n, d]) => "event: " + n + "\ndata: " + JSON.stringify(d)).join("\n\n") + "\n\n",
   {status: 200, headers: {"Content-Type": "text/event-stream"}});
@@ -118,8 +123,10 @@ window.fetch = async (input, init = {}) => {
   let m = url.match(/\/records\/(\d+)\/content/);
   if (m) {
     const r = ALL_ROWS.find(x => x.record_id === +m[1]) || Object.assign({}, RECS[0], {record_id: +m[1]});
+    // У снимка очередь отдаёт актуальный тип, а detail — исходный предварительный.
+    const detail = r.record_id === 8 ? Object.assign({}, r, {classification: "vulnerability"}) : r;
     const failed = cfg.contentFailed && r.record_id === 2;
-    return J(Object.assign({}, r, {raw_text: failed ? null : "Полный текст " + r.title, raw_text_len: failed ? 0 : 900,
+    return J(Object.assign({}, detail, {raw_text: failed ? null : "Полный текст " + r.title, raw_text_len: failed ? 0 : 900,
       content_status: failed ? "fetch_failed" : r.content_status,
       classifier_verdict_reason: r.record_id === 3 ? "Исходный комментарий модели" : (r.record_id === 2 ? null : r.verdict_reason),
       verdict_reason: r.record_id === 3 ? "Подтверждено экспертом" : r.verdict_reason,
@@ -190,7 +197,8 @@ window.fetch = async (input, init = {}) => {
       && (!pf || day(r) >= pf) && (!pt || day(r) <= pt)
       && (!part || r.verdict_model === "manual" && part === "expert.ivanova"))
       .map(r => Object.assign({}, r, {decisions: [],
-        reviewed_at: r.record_id === 3 ? "2026-09-25T10:00:00+03:00" : (r.classified_at || r.collected_at)}));
+        reviewed_at: r.record_id === 3 ? "2026-09-25T10:00:00+03:00"
+          : (r.reviewed_at || r.classified_at || r.collected_at)}));
     if (url.includes("sort=conf")) rows.sort((a, b) => b.verdict_confidence - a.verdict_confidence);
     return J({records: rows, count: rows.length, total: rows.length});
   }
@@ -653,9 +661,10 @@ def test_queue_types_and_history_show_only_the_selected_scope(browser):
     expect(page.get_by_role("button", name="Сохранить решение")).to_have_count(0)
 
     page.get_by_role("tab", name=re.compile("Очередь схем")).click()
-    expect(page.locator(".lp-qi")).to_have_count(1)
-    expect(page.locator(".lp-qi")).to_contain_text("Проверенная схема с переводом")
-    expect(page.locator(".lp-qi")).not_to_contain_text("Льготный период")
+    expect(page.locator(".lp-qi")).to_have_count(2)
+    expect(page.locator(".lp-qi").first).to_contain_text("Проверенная схема с переводом")
+    expect(page.locator(".lp-qi").nth(1)).to_contain_text("Схема подтверждена по снимку")
+    assert all("Льготный период" not in text for text in page.locator(".lp-qi").all_inner_texts())
     expect(page.get_by_role("radiogroup", name="Решение")).to_have_count(0)
 
     page.get_by_role("button", name="Вернуться к текущей очереди").click()
@@ -668,6 +677,46 @@ def test_queue_types_and_history_show_only_the_selected_scope(browser):
     assert any("classification=vulnerability" in url and "history=true" in url for url in urls)
     assert any("classification=fraud_scheme" in url and "history=true" in url for url in urls)
     assert any("classification=fraud_scheme" in url and "history=false" in url for url in urls)
+    page.close()
+
+
+def test_history_card_keeps_effective_verdict_when_detail_has_preliminary_type(browser):
+    """Detail с исходной vulnerability не заменяет fraud_scheme из ответа истории."""
+    page = _open(browser)
+    page.get_by_role("tab", name="Очередь схем").click()
+    page.get_by_role("button", name="История проверенных записей").click()
+    page.locator(".lp-qi", has_text="Схема подтверждена по снимку").click()
+    page.wait_for_timeout(250)
+
+    expect(page.locator(".lp-qcard .lp-kind")).to_have_text("Мошенническая схема")
+    expect(page.locator(".lp-qcard .lp-tl")).to_contain_text("Модель: уязвимость")
+    expect(page.locator(".lp-qcard .lp-st-done")).to_contain_text("27.09.2026")
+    assert not page._lp_errors
+    page.close()
+
+
+def test_solve_from_catalog_after_history_opens_awaiting_record(browser):
+    """История → каталог → «Решить в очереди»: history=false и форма решения;
+    обычные вкладки при этом сохраняют режим истории."""
+    page = _open(browser)
+    page.get_by_role("tab", name="Очередь лазеек").click()
+    page.get_by_role("button", name="История проверенных записей").click()
+    page.locator("#lp-panel-queue .lp-qi").first.wait_for()
+    page.get_by_role("tab", name="База").click()
+    page.locator(".lp-c").first.click()
+    page.get_by_role("button", name="Решить в очереди").click()
+    page.locator("#lp-panel-queue .lp-qi").first.wait_for()
+
+    assert "history=false" in _calls(page, r"/queue\?")[-1]["url"]
+    expect(page.locator(".lp-qcard .lp-rd-title")).to_have_text("Кэшбэк за переводы между своими картами")
+    expect(page.get_by_role("radiogroup", name="Решение")).to_be_visible()
+
+    page.get_by_role("button", name="История проверенных записей").click()
+    page.get_by_role("tab", name="Отклонено ЦК").click()
+    page.get_by_role("tab", name="Очередь лазеек").click()
+    assert "history=true" in _calls(page, r"/queue\?")[-1]["url"]
+    expect(page.get_by_role("radiogroup", name="Решение")).to_have_count(0)
+    assert not page._lp_errors
     page.close()
 
 

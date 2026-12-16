@@ -210,7 +210,7 @@ def test_queue_enriches_decisions_with_authors_and_order(session):
     # поздний decided_at → проверяем сортировку по decided_at, а не по id.
     first, second = decision_ids
 
-    records = repo.list_verification_queue(session=session)
+    records = repo.list_verification_queue(history=True, session=session)
     by_id = {r["record_id"]: r for r in records}
     decisions = by_id[record_id]["decisions"]
 
@@ -258,7 +258,7 @@ def test_queue_response_keeps_backward_compatible_contract(session):
     decisions) добавлены; raw_text по-прежнему не отдаётся."""
     _seed_record_with_two_decisions(session, sha="sha-contract")
 
-    record = repo.list_verification_queue(session=session)[0]
+    record = repo.list_verification_queue(history=True, session=session)[0]
     for old_field in ("record_id", "title", "url", "snippet", "domain", "trust_score",
                       "bank_slug", "keyword", "verdict_confidence", "verdict_reason",
                       "status", "published_at", "collected_at", "classified_at"):
@@ -282,7 +282,7 @@ def test_queue_enrichment_uses_single_batch_query(session):
 
     event.listen(engine, "after_cursor_execute", _count)
     try:
-        records = repo.list_verification_queue(session=session)
+        records = repo.list_verification_queue(history=True, session=session)
     finally:
         event.remove(engine, "after_cursor_execute", _count)
 

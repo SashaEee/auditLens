@@ -20,7 +20,9 @@ username + действие + решение, без payload запроса и �
 
 from __future__ import annotations
 
+import hashlib
 import logging
+from contextlib import contextmanager
 
 from fastapi import HTTPException
 from sqlalchemy import text
@@ -41,6 +43,7 @@ ROLE_MODULE_ADMIN = "module_admin"
 # лимит контролируется на уровне приложения при назначении роли).
 MAX_ACTIVE_CCKS_EXPERTS = 5
 _CCKS_LOCK_KEY = 1_500_043
+_PRINCIPAL_LOCK_NAMESPACE = 1_500_044
 
 
 class ExpertLimitError(Exception):
@@ -118,37 +121,54 @@ def log_auth_event(username: str, action: str, decision: str, *, session=None) -
         log.warning("[authorization] не удалось записать аудит %s/%s: %s", action, decision, e)
 
 
+@contextmanager
+def _principal_write_lock(session, username: str):
+    """Сериализует запись principal одного пользователя до конца короткой транзакции."""
+    dialect = getattr(getattr(session, "bind", None), "dialect", None)
+    if dialect and dialect.name != "sqlite":
+        digest = hashlib.sha256(username.encode("utf-8")).digest()
+        key = int.from_bytes(digest[:4], byteorder="big", signed=True)
+        session.execute(
+            text("SELECT pg_advisory_xact_lock(:namespace, :key)"),
+            {"namespace": _PRINCIPAL_LOCK_NAMESPACE, "key": key},
+        )
+    yield
 
-def touch_principal(user: CurrentUser, *, session=None) -> None:
-    """Поддерживает loophole_principal (username, display_name) — источник ФИО для
-    фильтра «Участник ЦК» (GET /queue/participants).
 
-    Имя берётся из X-Authentik-Name доверенного principal; пишем только когда строки
-    нет или имя изменилось, чтобы не писать в таблицу на каждый запрос. Успешный запрос
-    передаёт request-сессию (как аудит), отдельная best-effort сессия — запасной путь.
-    """
+def _write_principal(user: CurrentUser, *, session) -> None:
+    """Вставляет или обновляет все строки пользователя под per-user блокировкой."""
     name = (user.name or "").strip() or None
     params = {"u": user.username, "n": name}
-    select = text(f"SELECT display_name FROM {schema.T_PRINCIPAL} WHERE username = :u LIMIT 1")
+    select = text(
+        f"SELECT display_name FROM {schema.T_PRINCIPAL} WHERE username = :u "
+        "ORDER BY updated_at DESC NULLS LAST, created_at DESC NULLS LAST, principal_id DESC"
+    )
     insert = text(f"INSERT INTO {schema.T_PRINCIPAL} (username, display_name) VALUES (:u, :n)")
     update = text(
         f"UPDATE {schema.T_PRINCIPAL} SET display_name = :n, updated_at = CURRENT_TIMESTAMP "
         "WHERE username = :u"
     )
-    if session is not None:
-        row = session.execute(select, params).first()
-        if row is None:
+    with _principal_write_lock(session, user.username):
+        rows = session.execute(select, params).all()
+        if not rows:
             session.execute(insert, params)
-        elif (row[0] or None) != name:
+        elif any((row[0] or None) != name for row in rows):
             session.execute(update, params)
+
+
+def touch_principal(user: CurrentUser, *, session=None) -> None:
+    """Поддерживает отображаемое имя principal без гонок и дублей.
+
+    Request-сессия фиксируется вызывающим кодом сразу после возврата; best-effort
+    сессия завершается контекстным commit. Блокировка удерживается только до этого
+    короткого commit, а не на всю бизнес-операцию.
+    """
+    if session is not None:
+        _write_principal(user, session=session)
         return
     try:
         with db.session() as own:
-            row = own.execute(select, params).first()
-            if row is None:
-                own.execute(insert, params)
-            elif (row[0] or None) != name:
-                own.execute(update, params)
+            _write_principal(user, session=own)
     except SQLAlchemyError as e:
         log.warning("[authorization] не удалось обновить principal %s: %s",
                     user.username, type(e).__name__)

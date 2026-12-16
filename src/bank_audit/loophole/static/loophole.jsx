@@ -2959,7 +2959,8 @@ function LoopholeApp() {
       || (r.verdict_model !== "manual" ? r.verdict_reason : null);
     if (r.verdict_model && r.verdict_model !== "manual") {
       events.push({at: r.classified_at || r.collected_at,
-        t: `Модель: ${KIND_LABELS[recordKind(r)][0].toLowerCase()}`
+        t: `Модель: ${KIND_LABELS[recordKind({...r,
+          classification: r.model_classification ?? r.classification})][0].toLowerCase()}`
           + (pctOf(r.verdict_confidence) != null ? `, вероятность ${pctOf(r.verdict_confidence)}%` : ""),
         c: classifierText && !/^Предварительн/.test(classifierText) ? classifierText : null});
     } else if (r.verdict_model === "manual") {
@@ -2983,7 +2984,12 @@ function LoopholeApp() {
     if (!base) return null;
     const entry = contentCache[base.record_id];
     const detail = entry && entry.data ? entry.data : null;
-    const r = {...base, ...(detail || {})};
+    const merged = {...base, ...(detail || {})};
+    // Detail хранит исходную классификацию; в read-only очереди важен актуальный вердикт.
+    const r = ctx === "queue" && queueReadOnly
+      ? {...merged, classification: base.classification, reviewed_at: base.reviewed_at,
+        model_classification: detail ? detail.classification : base.classification}
+      : merged;
     const kind = recordKind(r);
     const positive = POSITIVE_KINDS.has(kind);
     const manual = r.verdict_model === "manual";
@@ -3039,7 +3045,11 @@ function LoopholeApp() {
             <span>{canQueue ? "Запись ждёт решения эксперта. Вердикт модели пока предварительный."
               : "Запись ещё не проверил эксперт ЦК КС. Вердикт модели предварительный."}</span>
             {canQueue && <button type="button" className="lp-btn lp-btn-primary lp-btn-sm"
-                                 onClick={() => { openContext(kind === "fraud_scheme" ? "queue_schemes" : "queue");
+                                 onClick={() => {
+                                   // Явное решение из каталога всегда идёт в ожидающую очередь.
+                                   queueFilterRef.current.history = false;
+                                   setQueueHistory(false);
+                                   openContext(kind === "fraud_scheme" ? "queue_schemes" : "queue");
                                    setQueueSelectedId(r.record_id); setQOpen(true); }}>
               Решить в очереди<Icon name="right" size={14} /></button>}
           </div>

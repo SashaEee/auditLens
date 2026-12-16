@@ -406,11 +406,6 @@ _RECORD_TYPE_SQL = (
     "COALESCE(record.classification, CASE WHEN record.is_loophole = TRUE "
     "THEN 'vulnerability' WHEN record.is_loophole = FALSE THEN 'not_confirmed' END)"
 )
-# Ждёт решения эксперта — то же правило, что у list_verification_queue.
-_AWAITING_SQL = (
-    "(record.is_loophole = TRUE "
-    "AND (record.verdict_model IS NULL OR record.verdict_model <> 'manual'))"
-)
 # Отклонено сотрудником ЦК КС — текущий ручной вердикт «не подтверждено»
 # (не «когда-либо отклонялась»): запись в очереди, пока последний ручной вердикт —
 # not_confirmed; после корректировки уходит в историю нового типа. Модельные
@@ -434,6 +429,39 @@ _ANY_DECISION_SQL = (
     "JOIN loophole_verification_decision AS decision "
     "ON decision.snapshot_id = snapshot.snapshot_id "
     "WHERE verification_import.record_id = record.record_id)"
+)
+
+
+def _latest_snapshot_decision_sql(column: str) -> str:
+    """Скалярное значение последнего решения ЦК КС по снимку записи."""
+    return (
+        f"(SELECT decision.{column} FROM loophole_preliminary_import AS verification_import "
+        "JOIN loophole_research_candidate AS candidate "
+        "ON candidate.research_id = verification_import.research_id "
+        "AND candidate.source_id = verification_import.source_id "
+        "JOIN loophole_verification_snapshot AS snapshot "
+        "ON snapshot.candidate_id = candidate.candidate_id "
+        "JOIN loophole_verification_decision AS decision "
+        "ON decision.snapshot_id = snapshot.snapshot_id "
+        "WHERE verification_import.record_id = record.record_id "
+        "ORDER BY decision.decided_at DESC, decision.decision_id DESC LIMIT 1)"
+    )
+
+
+# Актуальный вердикт: ручной приоритетен; иначе — последнее решение по снимку.
+_EFFECTIVE_VERDICT_TYPE_SQL = (
+    f"CASE WHEN record.verdict_model = 'manual' THEN {_RECORD_TYPE_SQL} "
+    f"ELSE {_latest_snapshot_decision_sql('decision')} END"
+)
+_EFFECTIVE_REVIEWED_AT_SQL = (
+    f"CASE WHEN record.verdict_model = 'manual' THEN record.classified_at "
+    f"ELSE {_latest_snapshot_decision_sql('decided_at')} END"
+)
+# Ждёт решения эксперта: нет ни ручного вердикта, ни решения по снимку.
+_AWAITING_SQL = (
+    f"(record.is_loophole = TRUE "
+    f"AND (record.verdict_model IS NULL OR record.verdict_model <> 'manual') "
+    f"AND NOT {_ANY_DECISION_SQL})"
 )
 # «Сначала новые» — по дате публикации (как фильтр периода и плитка «новые за
 # 7 дней»), а у записей без неё — по дате сбора. Индекс — миграция 080.
@@ -1368,20 +1396,7 @@ _QUEUE_SORTS = {
     "conf": "COALESCE(verdict_confidence, 0) DESC, collected_at ASC, record_id ASC",
     **_PUB_SORTS,
 }
-_QUEUE_REVIEWED_AT_SQL = (
-    "COALESCE(CASE WHEN record.verdict_model = 'manual' THEN record.classified_at "
-    "ELSE (SELECT MAX(decision.decided_at) "
-    "FROM loophole_preliminary_import AS verification_import "
-    "JOIN loophole_research_candidate AS candidate "
-    "ON candidate.research_id = verification_import.research_id "
-    "AND candidate.source_id = verification_import.source_id "
-    "JOIN loophole_verification_snapshot AS snapshot "
-    "ON snapshot.candidate_id = candidate.candidate_id "
-    "JOIN loophole_verification_decision AS decision "
-    "ON decision.snapshot_id = snapshot.snapshot_id "
-    "WHERE verification_import.record_id = record.record_id) END, "
-    "record.classified_at, record.collected_at)"
-)
+_QUEUE_REVIEWED_AT_SQL = _EFFECTIVE_REVIEWED_AT_SQL
 _QUEUE_HISTORY_SORTS = {
     "new": f"{_QUEUE_REVIEWED_AT_SQL} DESC, record_id DESC",
     "old": f"{_QUEUE_REVIEWED_AT_SQL} ASC, record_id ASC",
@@ -1401,11 +1416,27 @@ _QUEUE_CLASSIFICATIONS = {"all", "vulnerability", "fraud_scheme"}
 def _verification_queue_scope(classification: str, history: bool) -> str:
     if classification not in _QUEUE_CLASSIFICATIONS:
         raise ValueError(f"unknown queue classification: {classification}")
-    reviewed = f"({_REVIEWED_SQL} OR {_ANY_DECISION_SQL})"
-    clauses = [f"({reviewed} AND record.is_loophole = TRUE)" if history else _AWAITING_SQL]
+    if history:
+        clauses = [f"{_EFFECTIVE_VERDICT_TYPE_SQL} IN ('vulnerability', 'fraud_scheme')"]
+        type_sql = _EFFECTIVE_VERDICT_TYPE_SQL
+    else:
+        clauses = [_AWAITING_SQL]
+        type_sql = _RECORD_TYPE_SQL
     if classification != "all":
-        clauses.append(f"{_RECORD_TYPE_SQL} = :classification")
+        clauses.append(f"{type_sql} = :classification")
     return "WHERE " + " AND ".join(clauses)
+
+
+def get_effective_verdict_type(record_id: int, *, session=None) -> str | None:
+    """Актуальный тип вердикта для журнала корректировки из истории."""
+    with _session(session) as s:
+        return s.execute(
+            text(
+                f"SELECT {_EFFECTIVE_VERDICT_TYPE_SQL} "
+                f"FROM {schema.T_RECORD} AS record WHERE record.record_id = :id"
+            ),
+            {"id": record_id},
+        ).scalar_one_or_none()
 
 
 # ── Фильтры очереди: период публикации, поиск, участник ЦК ──────────────────
@@ -1528,8 +1559,8 @@ def list_verification_queue(
 
     Вызывается только после server-side проверки роли ccks_expert. raw_text
     не отдаётся (payload) — как и в list_records. Решения ЦК КС прикрепляются
-    в rec["decisions"] одним батч-запросом. Вердикт модели (classification)
-    и суть отдаются, чтобы карточка показывала предложение модели и историю.
+    в rec["decisions"] одним батч-запросом. В ожидающих classification —
+    предварительный тип, в истории — актуальный вердикт и reviewed_at.
     Фильтры (период публикации, q_title, q_text, participant) — те же условия,
     что у count_verification_queue: total не может разойтись с выдачей.
     participant — только в истории (иначе ValueError).
@@ -1546,12 +1577,13 @@ def list_verification_queue(
     )
     where = _queue_where(base_where, clauses)
     reviewed_at = f", {_QUEUE_REVIEWED_AT_SQL} AS reviewed_at" if history else ""
+    classification_sql = f"{_EFFECTIVE_VERDICT_TYPE_SQL} AS classification" if history else "classification"
     with _session(session) as s:
         sql = (
             f"SELECT record_id, title, url, snippet, domain, trust_score, "
             "bank_slug, keyword, verdict_confidence, verdict_reason, status, "
             "published_at, collected_at, classified_at, classifier_verdict_reason, "
-            "classification, is_loophole, verdict_model, summary, content_status, "
+            f"{classification_sql}, is_loophole, verdict_model, summary, content_status, "
             "headline, summary_doubt, bank_inferred "
             f"{reviewed_at} "
             f"FROM {schema.T_RECORD} AS record "
@@ -1677,13 +1709,16 @@ def list_queue_participants(*, session=None) -> list[dict]:
     после server-side проверки роли ccks_expert: список раскрывает логины экспертов."""
     with _session(session) as s:
         rows = s.execute(text(
-            "SELECT d.decided_by AS user_id, p.display_name AS name FROM ("
+            "SELECT d.decided_by AS user_id, ("
+            "SELECT p.display_name FROM loophole_principal AS p "
+            "WHERE p.username = d.decided_by "
+            "ORDER BY p.updated_at DESC NULLS LAST, p.created_at DESC NULLS LAST, "
+            "p.principal_id DESC LIMIT 1) AS name FROM ("
             "SELECT decided_by FROM loophole_record_decision "
             "WHERE decided_by IS NOT NULL AND decided_by <> '' "
             "UNION "
             "SELECT decided_by FROM loophole_verification_decision "
             "WHERE decided_by IS NOT NULL AND decided_by <> '') AS d "
-            "LEFT JOIN loophole_principal AS p ON p.username = d.decided_by "
             "ORDER BY 1"
         )).mappings().all()
         return [{"user_id": row["user_id"], "name": row["name"]} for row in rows]

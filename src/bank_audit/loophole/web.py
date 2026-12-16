@@ -57,9 +57,10 @@ def get_user_id(
     401 — без principal, 403 — при явно неактивной membership.
     Переопределяется в тестах через app.dependency_overrides."""
     principal = authorization.require_member(user, session=session)
-    # Отображаемое имя (X-Authentik-Name) — источник ФИО для фильтра «Участник ЦК»;
-    # пишется в request-сессию (успешный путь — как аудит) и только при отсутствии/изменении.
+    # Справочное имя principal фиксируем короткой транзакцией до бизнес-операции:
+    # advisory lock снимается после commit, а не удерживается на весь запрос.
     authorization.touch_principal(principal, session=session)
+    session.commit()
     return principal.username
 
 
@@ -824,6 +825,11 @@ def mark_verdict(
             "vulnerability" if record.get("is_loophole") is True
             else "not_confirmed" if record.get("is_loophole") is False else None
         )
+        if body.source == "history":
+            # После решения по снимку предварительный тип записи не является прежним вердиктом.
+            effective = repo.get_effective_verdict_type(rid, session=session)
+            if effective is not None:
+                previous = effective
         repo.update_verdict(
             rid,
             is_loophole=body.is_loophole,

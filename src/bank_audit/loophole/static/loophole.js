@@ -1,4 +1,4 @@
-/* Собрано из loophole.jsx (sha256 bb4e8dbd149d391508b14dbb3619c25e62dea4e6df9321e2f9753c02fa74185f). Не править вручную: node scripts/build_loophole_js.mjs */
+/* Собрано из loophole.jsx (sha256 b4702862c1c642c7ce15399d036a0553d8b15bb9a5ea8f663a923f3f0358826a). Не править вручную: node scripts/build_loophole_js.mjs */
 /* loophole.jsx — вкладка «Уязвимости» в системе AuditLens: база (сводка, фильтры,
    список и карточка записи, Excel, аудит-дела), исследование агента одной
    колонкой, очередь решений ЦК КС и панель «Доступ». Права решает сервер. */
@@ -3487,7 +3487,10 @@ function LoopholeApp() {
     if (r.verdict_model && r.verdict_model !== "manual") {
       events.push({
         at: r.classified_at || r.collected_at,
-        t: `Модель: ${KIND_LABELS[recordKind(r)][0].toLowerCase()}` + (pctOf(r.verdict_confidence) != null ? `, вероятность ${pctOf(r.verdict_confidence)}%` : ""),
+        t: `Модель: ${KIND_LABELS[recordKind({
+          ...r,
+          classification: r.model_classification ?? r.classification
+        })][0].toLowerCase()}` + (pctOf(r.verdict_confidence) != null ? `, вероятность ${pctOf(r.verdict_confidence)}%` : ""),
         c: classifierText && !/^Предварительн/.test(classifierText) ? classifierText : null
       });
     } else if (r.verdict_model === "manual") {
@@ -3525,10 +3528,17 @@ function LoopholeApp() {
     if (!base) return null;
     const entry = contentCache[base.record_id];
     const detail = entry && entry.data ? entry.data : null;
-    const r = {
+    const merged = {
       ...base,
       ...(detail || {})
     };
+    // Detail хранит исходную классификацию; в read-only очереди важен актуальный вердикт.
+    const r = ctx === "queue" && queueReadOnly ? {
+      ...merged,
+      classification: base.classification,
+      reviewed_at: base.reviewed_at,
+      model_classification: detail ? detail.classification : base.classification
+    } : merged;
     const kind = recordKind(r);
     const positive = POSITIVE_KINDS.has(kind);
     const manual = r.verdict_model === "manual";
@@ -3606,6 +3616,9 @@ function LoopholeApp() {
       type: "button",
       className: "lp-btn lp-btn-primary lp-btn-sm",
       onClick: () => {
+        // Явное решение из каталога всегда идёт в ожидающую очередь.
+        queueFilterRef.current.history = false;
+        setQueueHistory(false);
         openContext(kind === "fraud_scheme" ? "queue_schemes" : "queue");
         setQueueSelectedId(r.record_id);
         setQOpen(true);
