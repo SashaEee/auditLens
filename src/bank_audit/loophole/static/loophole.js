@@ -1,4 +1,4 @@
-/* Собрано из loophole.jsx (sha256 4cef48d7b5fc044d627037b8b480d4cf246283d631e5e2eaf766fa5905b95b95). Не править вручную: node scripts/build_loophole_js.mjs */
+/* Собрано из loophole.jsx (sha256 bb4e8dbd149d391508b14dbb3619c25e62dea4e6df9321e2f9753c02fa74185f). Не править вручную: node scripts/build_loophole_js.mjs */
 /* loophole.jsx — вкладка «Уязвимости» в системе AuditLens: база (сводка, фильтры,
    список и карточка записи, Excel, аудит-дела), исследование агента одной
    колонкой, очередь решений ЦК КС и панель «Доступ». Права решает сервер. */
@@ -21,6 +21,7 @@ const QUEUE_FILTERS_EMPTY = Object.freeze({
 
 // Размер страницы общей базы (дублирует верхнюю границу limit на бэкенде).
 const PAGE_SIZE = 50;
+const QUEUE_PAGE_SIZE = 30; // страница очередей ЦК КС = repo.QUEUE_PAGE_SIZE
 
 // Названия банков вместо кодов bank_slug — только отображение: фильтры и API
 // по-прежнему работают с кодом. Неизвестный код показывается как есть.
@@ -671,6 +672,10 @@ function LoopholeApp() {
   const [queueLoading, setQueueLoading] = useState(false);
   const [queueError, setQueueError] = useState(false);
   const [queueTotal, setQueueTotal] = useState(0); // записи текущего среза без лимита
+  // Постраничная выдача: страница по QUEUE_PAGE_SIZE записей. state — для листалки,
+  // ref — offset для loadQueue (useCallback без зависимостей), как queueSortRef.
+  const [queuePage, setQueuePage] = useState(0);
+  const queuePageRef = useRef(0);
   const [queueHistory, setQueueHistory] = useState(false);
   // Отклонённая очередь («Отклонено ЦК») — третье представление очереди: тот же список
   // и карточка, выборка /queue/rejected, только чтение.
@@ -1335,6 +1340,9 @@ function LoopholeApp() {
       if ((rejected || queueFilterRef.current.history) && filters.participant) {
         params.set("participant", filters.participant);
       }
+      // Постраничная выдача: одна страница, offset — по текущей странице.
+      params.set("limit", String(QUEUE_PAGE_SIZE));
+      params.set("offset", String(queuePageRef.current * QUEUE_PAGE_SIZE));
       const r = await fetch(`${API}${rejected ? "/queue/rejected" : "/queue"}?${params.toString()}`);
       if (requestGeneration !== queueRequestRef.current) return;
       if (r.status === 401 || r.status === 403) {
@@ -1352,8 +1360,21 @@ function LoopholeApp() {
       setQueueDenied(false);
       setQueueError(false);
       const nextRecords = d.records || [];
+      const nextTotal = Number.isInteger(d.total) ? d.total : nextRecords.length;
+      // Страница за концом выборки опустела (решили последнюю запись последней
+      // страницы): уходим на последнюю непустую по total, а не показываем «разобрана»
+      // посреди очереди. Если сервер считает текущую страницу непустой (подсчёт и
+      // выдача разошлись из-за параллельного решения) — не перезапрашиваем: иначе
+      // бесконечный цикл. Пустая первая страница — честное пустое состояние.
+      const lastPage = Math.max(0, Math.ceil(nextTotal / QUEUE_PAGE_SIZE) - 1);
+      if (!nextRecords.length && lastPage < queuePageRef.current) {
+        queuePageRef.current = lastPage;
+        setQueuePage(lastPage);
+        loadQueue();
+        return;
+      }
       setQueueRecords(nextRecords);
-      setQueueTotal(Number.isInteger(d.total) ? d.total : nextRecords.length);
+      setQueueTotal(nextTotal);
       setQueueSelectedId(prev => nextRecords.some(r => r.record_id === prev) ? prev : nextRecords[0] ? nextRecords[0].record_id : null);
     } catch (e) {
       if (requestGeneration !== queueRequestRef.current) return;
@@ -1373,6 +1394,11 @@ function LoopholeApp() {
   }, []);
 
   // ── Фильтры очереди: применение, сброс и список участников ──────────────
+  // Новая выборка (фильтры, порядок, вкладка) начинается с первой страницы.
+  const resetQueuePage = () => {
+    queuePageRef.current = 0;
+    setQueuePage(0);
+  };
   const applyQueueFilters = patch => {
     queueFiltersRef.current = {
       ...queueFiltersRef.current,
@@ -1380,6 +1406,7 @@ function LoopholeApp() {
     };
     setQueueFilters(queueFiltersRef.current);
     setQueueSelectedId(null);
+    resetQueuePage();
     loadQueue();
   };
   const resetQueueFilters = () => applyQueueFilters({
@@ -1424,6 +1451,7 @@ function LoopholeApp() {
     setQueueTotal(0);
     setQueueSelectedId(null);
     setQOpen(false);
+    resetQueuePage();
     loadQueue();
   };
   const openContext = id => {
@@ -1452,6 +1480,7 @@ function LoopholeApp() {
       setQueueSelectedId(null);
       setQOpen(false);
       setView(id);
+      resetQueuePage();
       loadQueue();
       return;
     }
@@ -2851,6 +2880,18 @@ function LoopholeApp() {
     if (value === qSort) return;
     setQSort(value);
     if (queueFilterRef.current.rejected) rejectedSortRef.current = value;else queueSortRef.current = value;
+    setQueueSelectedId(null);
+    resetQueuePage();
+    loadQueue();
+  };
+  // Листалка: всего страниц среза — по total сервера; переход открывает первую
+  // запись новой страницы (DESIGN.md §7: смена выборки открывает её первую запись).
+  const queuePages = Math.max(1, Math.ceil(queueTotal / QUEUE_PAGE_SIZE));
+  const goQueuePage = page => {
+    const next = Math.max(0, Math.min(queuePages - 1, page));
+    if (next === queuePage) return;
+    queuePageRef.current = next;
+    setQueuePage(next);
     setQueueSelectedId(null);
     loadQueue();
   };
@@ -4378,7 +4419,23 @@ function LoopholeApp() {
     }, pctOf(r.verdict_confidence), "%"), !queueReadOnly && r.summary_doubt && /*#__PURE__*/React.createElement("span", {
       className: "lp-doubt"
     }, "\u0441\u043E\u043C\u043D\u0435\u043D\u0438\u0435"), copiesHere > 0 && /*#__PURE__*/React.createElement("span", null, "+", fmtInt(copiesHere), " ", lpPlural(copiesHere, "копия", "копии", "копий"))));
-  })), qSel && /*#__PURE__*/React.createElement("section", {
+  }), queuePages > 1 && /*#__PURE__*/React.createElement("nav", {
+    className: "lp-qpager",
+    "aria-label": "\u0421\u0442\u0440\u0430\u043D\u0438\u0446\u044B \u043E\u0447\u0435\u0440\u0435\u0434\u0438"
+  }, /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "lp-btn",
+    disabled: queueLoading || queuePage === 0,
+    onClick: () => goQueuePage(queuePage - 1)
+  }, "\u041D\u0430\u0437\u0430\u0434"), /*#__PURE__*/React.createElement("span", {
+    className: "lp-muted lp-tnum",
+    "aria-live": "polite"
+  }, queueLoading ? "Загружаем…" : `Страница ${fmtInt(queuePage + 1)} из ${fmtInt(queuePages)}`), /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "lp-btn",
+    disabled: queueLoading || queuePage >= queuePages - 1,
+    onClick: () => goQueuePage(queuePage + 1)
+  }, "\u0414\u0430\u043B\u0435\u0435"))), qSel && /*#__PURE__*/React.createElement("section", {
     className: "lp-card lp-qcard",
     ref: qCardRef,
     "aria-label": queueRejected ? "Отклонённая запись" : queueHistory ? "Проверенная запись" : "Карточка проверки",

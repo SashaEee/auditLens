@@ -163,6 +163,21 @@ window.fetch = async (input, init = {}) => {
     if (cfg.slowQueue) await new Promise(resolve => setTimeout(resolve, 600));
     const q = new URLSearchParams(url.split("?")[1] || "");
     const history = q.get("history") === "true", cls = q.get("classification");
+    // Постраничная выдача (queueMany): N ожидающих лазеек, окно limit/offset, total = N.
+    const limit = +(q.get("limit") || 0) || 500, offset = +(q.get("offset") || 0);
+    // queueManyShrink: со второго запроса последней страницы её записи уже решил
+    // кто-то другой — total падает до 30, окно offset=30 пустое.
+    // queueManyLie: последняя страница пуста, а total всё ещё 31 — несогласованные
+    // подсчёт и выдача; интерфейс не должен перезапрашивать её бесконечно.
+    if (cfg.queueManyLie && offset >= 30) return J({records: [], count: 0, total: 31});
+    const many = cfg.queueManyShrink && window.__manyAsked ? 30 : cfg.queueMany;
+    if (cfg.queueMany && !history && cls === "vulnerability") {
+      window.__manyAsked = true;
+      const all = Array.from({length: many}, (_, i) => Object.assign({}, RECS[0],
+        {record_id: 2000 + i, title: "Лазейка " + (i + 1), copy_ids: []}));
+      const window_ = all.slice(offset, offset + limit);
+      return J({records: window_, count: window_.length, total: all.length});
+    }
     // Фильтры очереди: наименование — по title, текст — по snippet, период — по
     // published_at, участник — записи с ручным вердиктом (у них есть автор).
     const qt = (q.get("q_title") || "").trim().toLowerCase(), qx = (q.get("q_text") || "").trim().toLowerCase();
@@ -539,6 +554,90 @@ def test_queue_order_comes_from_server(browser):
     page.close()
 
 
+def test_queue_pages_by_30_with_classic_pager(browser):
+    """Классическая листалка (30 записей на страницу): первая страница — 30 из 35,
+    «Страница 1 из 2», «Назад» заблокирована; «Далее» — запрос limit=30&offset=30,
+    остаток 5 записей, «Страница 2 из 2», «Далее» заблокирована, открыта первая запись
+    страницы; «Назад» возвращает на первую страницу. Одностраничная выборка — без листалки."""
+    page = _open(browser, queueMany=35)
+    page.get_by_role("tab", name="Очередь лазеек").click()
+    panel = page.locator("#lp-panel-queue")
+    expect(panel.locator(".lp-qi")).to_have_count(30)
+    pager = panel.get_by_role("navigation", name="Страницы очереди")
+    expect(pager).to_contain_text("Страница 1 из 2")
+    expect(pager.get_by_role("button", name="Назад")).to_be_disabled()
+    first_url = _calls(page, r"/queue\?")[-1]["url"]
+    assert "limit=30" in first_url and "offset=0" in first_url
+    pager.get_by_role("button", name="Далее").click()
+    expect(panel.locator(".lp-qi")).to_have_count(5)
+    expect(pager).to_contain_text("Страница 2 из 2")
+    expect(pager.get_by_role("button", name="Далее")).to_be_disabled()
+    expect(pager.get_by_role("button", name="Назад")).to_be_enabled()
+    second_url = _calls(page, r"/queue\?")[-1]["url"]
+    assert "limit=30" in second_url and "offset=30" in second_url
+    expect(panel.locator(".lp-qi").first).to_have_attribute("aria-current", "true")   # первая запись страницы
+    pager.get_by_role("button", name="Назад").click()
+    expect(panel.locator(".lp-qi")).to_have_count(30)
+    expect(pager).to_contain_text("Страница 1 из 2")
+    assert not page._lp_errors
+    page.close()
+    single = _open(browser)
+    single.get_by_role("tab", name="Очередь лазеек").click()
+    expect(single.locator("#lp-panel-queue .lp-qi")).to_have_count(1)
+    expect(single.locator("#lp-panel-queue").get_by_role("navigation", name="Страницы очереди")).to_have_count(0)
+    single.close()
+
+
+def test_queue_steps_back_when_page_beyond_total_is_empty(browser):
+    """Страница за концом выборки (между запросами её записи решил другой эксперт):
+    «Далее» получает пустое окно при total=30 и возвращается на последнюю непустую —
+    30 записей без листалки, повторный запрос с offset=0; не поверхность ошибки."""
+    page = _open(browser, queueMany=31, queueManyShrink=True)
+    page.get_by_role("tab", name="Очередь лазеек").click()
+    panel = page.locator("#lp-panel-queue")
+    pager = panel.get_by_role("navigation", name="Страницы очереди")
+    expect(panel.locator(".lp-qi")).to_have_count(30)
+    expect(pager).to_contain_text("Страница 1 из 2")
+    pager.get_by_role("button", name="Далее").click()
+    expect(panel.locator(".lp-qi")).to_have_count(30)
+    expect(pager).to_have_count(0)                              # одна страница — листалка не нужна
+    expect(panel.locator(".lp-qi").first).to_have_attribute("aria-current", "true")
+    urls = [c["url"] for c in _calls(page, r"/queue\?")]
+    assert urls[-2].endswith("limit=30&offset=30") and urls[-1].endswith("limit=30&offset=0"), urls
+    assert not page._lp_errors
+    page.close()
+
+
+def test_queue_does_not_loop_when_last_page_is_empty_but_total_stays(browser):
+    """Несогласованные подсчёт и выдача (последняя страница пуста, total = 31):
+    пустое состояние без повторных запросов — ровно два /queue?, иначе был бы цикл."""
+    page = _open(browser, queueMany=31, queueManyLie=True)
+    page.get_by_role("tab", name="Очередь лазеек").click()
+    panel = page.locator("#lp-panel-queue")
+    expect(panel.locator(".lp-qi")).to_have_count(30)
+    panel.get_by_role("navigation", name="Страницы очереди").get_by_role("button", name="Далее").click()
+    expect(panel.locator(".lp-state-t")).to_have_text("Очередь лазеек разобрана")
+    page.wait_for_timeout(800)
+    assert len(_calls(page, r"/queue\?")) == 2
+    assert not page._lp_errors
+    page.close()
+
+
+def test_queue_pager_fits_narrow_width(browser):
+    """Листалка на 390 px: видна под списком, подпись «Страница 1 из 2», без
+    горизонтальной прокрутки страницы и самой листалки (DESIGN.md §7)."""
+    page = _open(browser, queueMany=35, width=390)
+    page.get_by_role("tab", name="Очередь лазеек").click()
+    expect(page.locator("#lp-panel-queue .lp-qi")).to_have_count(30)
+    pager = page.locator("#lp-panel-queue .lp-qpager")
+    expect(pager).to_contain_text("Страница 1 из 2")
+    metrics = pager.evaluate("""n => ({root: document.documentElement.scrollWidth - window.innerWidth,
+      self: n.scrollWidth - n.clientWidth, width: n.getBoundingClientRect().width})""")
+    assert metrics["root"] <= 0 and metrics["self"] <= 0 and 0 < metrics["width"] <= 390, metrics
+    assert not page._lp_errors
+    page.close()
+
+
 def test_queue_types_and_history_show_only_the_selected_scope(browser):
     page = _open(browser)
     page.get_by_role("tab", name=re.compile("Очередь лазеек")).click()
@@ -622,7 +721,8 @@ def test_rejected_tab_loads_only_rejected_queue_and_ignores_late_answers(browser
     expect(panel.locator(".lp-qi")).to_have_count(1)
     expect(panel).not_to_contain_text("Кэшбэк за переводы")
     rejected = _calls(page, r"/queue/rejected\?")
-    assert len(rejected) == 1 and rejected[0]["url"].endswith("/queue/rejected?sort=new")
+    # Постраничная выдача добавляет окно первой страницы; типа и истории по-прежнему нет.
+    assert len(rejected) == 1 and rejected[0]["url"].endswith("/queue/rejected?sort=new&limit=30&offset=0")
     assert "classification" not in rejected[0]["url"] and "history" not in rejected[0]["url"]
     expect(panel.locator(".lp-qh1")).to_contain_text("Отклонено ЦК КС")
     expect(panel.locator(".lp-qh1").locator("button")).to_have_count(0)   # без переключателя «История»
@@ -744,7 +844,7 @@ def test_rejected_tab_keeps_history_mode_of_other_queues(browser):
     expect(page.locator(".lp-qh1")).to_contain_text("Проверено ЦК КС")
     last = _calls(page, r"/queue\?")[-1]["url"]
     assert "classification=fraud_scheme" in last and "history=true" in last
-    assert _calls(page, r"/queue/rejected\?")[-1]["url"].endswith("/queue/rejected?sort=new")
+    assert _calls(page, r"/queue/rejected\?")[-1]["url"].endswith("/queue/rejected?sort=new&limit=30&offset=0")
     page.close()
 
 

@@ -78,23 +78,25 @@ def _manual(session, sha, *, decided_by, **fields) -> int:
     return record_id
 
 
-def _snapshot_decision(session, sha, *, decided_by, research_id, **fields) -> int:
+def _snapshot_decision(session, sha, *, decided_by, research_id, source: int = 1, **fields) -> int:
     """Запись истории только с решением по снимку исследования (цепочка
-    record → import → candidate → snapshot → decision), без ручного вердикта."""
+    record → import → candidate → snapshot → decision), без ручного вердикта.
+    `source` — source_id импорта: в тестовой схеме он UNIQUE, поэтому несколько
+    снимков в одном тесте требуют разных значений."""
     record_id = _record(session, sha, **fields)
     session.execute(text(
         "INSERT INTO loophole_preliminary_import (research_id, source_id, workspace_id, "
-        "record_id, imported_by) VALUES (:research, 1, 1, :record, 'analyst')"
-    ), {"research": research_id, "record": record_id})
+        "record_id, imported_by) VALUES (:research, :source, 1, :record, 'analyst')"
+    ), {"research": research_id, "source": source, "record": record_id})
     session.execute(text(
         "INSERT INTO loophole_research_candidate (research_id, source_id, title, evidence, "
-        "description, severity, is_loophole) VALUES (:research, 1, 'Кейс', 'комиссия скрыта', "
+        "description, severity, is_loophole) VALUES (:research, :source, 'Кейс', 'комиссия скрыта', "
         "'описание', 'high', 1)"
-    ), {"research": research_id})
+    ), {"research": research_id, "source": source})
     candidate_id = session.execute(text(
         "SELECT candidate_id FROM loophole_research_candidate "
-        "WHERE research_id = :research AND source_id = 1"
-    ), {"research": research_id}).scalar_one()
+        "WHERE research_id = :research AND source_id = :source"
+    ), {"research": research_id, "source": source}).scalar_one()
     session.execute(text(
         "INSERT INTO loophole_verification_snapshot (candidate_id, research_id, workspace_id, "
         "draft_version, case_snapshot, evidence_snapshot, submitted_by, run_id, status) "

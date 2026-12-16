@@ -503,6 +503,14 @@ mark.lp-hl { background: var(--qhl); color: inherit; border-radius: 2px; padding
 .lp-qh1 b { font-family: var(--serif); font-size: 19px; font-weight: 600; letter-spacing: -.01em; }
 .lp-qh1 > span { font-size: 12px; color: var(--ink-3); margin-left: auto; }
 .lp-qh1 .lp-icb[aria-pressed="true"] { background: var(--select-soft); color: var(--select); }
+/* Листалка очереди: прижата к низу прокручиваемого списка, как шапка — к верху, и
+   видна при любой длине страницы; переносится на узком экране без горизонтальной
+   прокрутки (DESIGN.md §7). */
+.lp-qpager {
+  position: sticky; bottom: 0; z-index: 2; display: flex; flex-wrap: wrap; justify-content: space-between;
+  align-items: center; gap: 8px; padding: 10px 16px; border-top: 1px solid var(--hair);
+  background: var(--surface); border-radius: 0 0 var(--r-lg) var(--r-lg);
+}
 /* Икона сортировки по дате публикации — кнопка .lp-dd у поля «Дата публикации»; встаёт
    в один ряд с полями ввода. */
 .lp-qsortdate { align-self: flex-end; }

@@ -106,6 +106,8 @@ def verification_queue(
     q_title: str | None = None,
     q_text: str | None = None,
     participant: str | None = None,
+    limit: Annotated[int, Query(ge=1, le=500)] = repo.QUEUE_PAGE_SIZE,
+    offset: Annotated[int, Query(ge=0)] = 0,
     user_id: str = Depends(get_user_id),
     session=Depends(get_session),
 ):
@@ -117,8 +119,9 @@ def verification_queue(
     без них ответ прежний): ``period_from``/``period_to`` — даты ГГГГ-ММ-ДД по
     дате публикации поста, ``q_title`` — по заголовку и названию, ``q_text`` —
     по тексту поста, фрагменту и сути, ``participant`` — автор любого решения
-    (только при ``history=true``, иначе 422). ``total`` — все записи среза под
-    теми же фильтрами без лимита выдачи.
+    (только при ``history=true``, иначе 422). Постраничная выдача: ``limit`` записей
+    (1–500, по умолчанию ``QUEUE_PAGE_SIZE``) начиная с ``offset``; ``total`` — все
+    записи среза под теми же фильтрами без лимита выдачи.
     """
     authorization.require_role(
         user_id, authorization.ROLE_CCKS_EXPERT, action="queue_access", session=session,
@@ -129,7 +132,8 @@ def verification_queue(
     }
     try:
         records = repo.list_verification_queue(
-            sort=sort, classification=classification, history=history, session=session, **filters,
+            limit=limit, offset=offset, sort=sort, classification=classification,
+            history=history, session=session, **filters,
         )
         total = repo.count_verification_queue(
             classification=classification, history=history, session=session, **filters,
@@ -147,6 +151,8 @@ def rejected_queue(
     q_title: str | None = None,
     q_text: str | None = None,
     participant: str | None = None,
+    limit: Annotated[int, Query(ge=1, le=500)] = repo.QUEUE_PAGE_SIZE,
+    offset: Annotated[int, Query(ge=0)] = 0,
     user_id: str = Depends(get_user_id),
     session=Depends(get_session),
 ):
@@ -155,8 +161,9 @@ def rejected_queue(
     Та же граница роли, что у GET /queue: роль перечитывается из БД на каждый
     запрос. ``sort``: new/old — по дате ручного вердикта, pub_new/pub_old — по
     дате публикации. Фильтры — те же, что у GET /queue (``participant`` разрешён:
-    выборка read-only). ``total`` — все записи выборки под фильтрами без лимита.
-    Полный текст записи не отдаётся.
+    выборка read-only). Постраничная выдача: ``limit`` записей (1–500, по умолчанию
+    ``QUEUE_PAGE_SIZE``) начиная с ``offset``; ``total`` — все записи выборки под
+    фильтрами без лимита. Полный текст записи не отдаётся.
     """
     authorization.require_role(
         user_id, authorization.ROLE_CCKS_EXPERT, action="queue_access", session=session,
@@ -166,7 +173,9 @@ def rejected_queue(
         "q_text": q_text, "participant": participant,
     }
     try:
-        records = repo.list_rejected_queue(sort=sort, session=session, **filters)
+        records = repo.list_rejected_queue(
+            limit=limit, offset=offset, sort=sort, session=session, **filters,
+        )
         total = repo.count_rejected_queue(session=session, **filters)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

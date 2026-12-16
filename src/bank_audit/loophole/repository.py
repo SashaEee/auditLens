@@ -1513,8 +1513,12 @@ def _queue_participant(participant: str | None, *, history: bool) -> str | None:
     return participant or None
 
 
+# Страница выдачи очередей ЦК КС (записей за один запрос) — по ней же считает фронт.
+QUEUE_PAGE_SIZE = 30
+
+
 def list_verification_queue(
-    *, limit: int = 500, sort: str = "old", classification: str = "all",
+    *, limit: int = QUEUE_PAGE_SIZE, offset: int = 0, sort: str = "old", classification: str = "all",
     history: bool = False, session=None,
     period_from: date | None = None, period_to: date | None = None,
     q_title: str | None = None, q_text: str | None = None,
@@ -1529,6 +1533,8 @@ def list_verification_queue(
     Фильтры (период публикации, q_title, q_text, participant) — те же условия,
     что у count_verification_queue: total не может разойтись с выдачей.
     participant — только в истории (иначе ValueError).
+    Выдача постраничная: ``limit`` записей начиная с ``offset`` выбранного порядка
+    (``total`` считает count_verification_queue — без лимита).
     """
     sorts = _QUEUE_HISTORY_SORTS if history else _QUEUE_SORTS
     if sort not in sorts:
@@ -1550,9 +1556,10 @@ def list_verification_queue(
             f"{reviewed_at} "
             f"FROM {schema.T_RECORD} AS record "
             f"{where} "
-            f"ORDER BY {sorts[sort]} LIMIT :limit"
+            f"ORDER BY {sorts[sort]} LIMIT :limit OFFSET :offset"
         )
         params["limit"] = limit
+        params["offset"] = offset
         if classification != "all":
             params["classification"] = classification
         records = [dict(r) for r in s.execute(text(sql), params).mappings().all()]
@@ -1592,7 +1599,7 @@ def count_verification_queue(
 
 
 def list_rejected_queue(
-    *, limit: int = 500, sort: str = "new", session=None,
+    *, limit: int = QUEUE_PAGE_SIZE, offset: int = 0, sort: str = "new", session=None,
     period_from: date | None = None, period_to: date | None = None,
     q_title: str | None = None, q_text: str | None = None,
     participant: str | None = None,
@@ -1602,7 +1609,8 @@ def list_rejected_queue(
     Правило выборки — _REJECTED_SQL (ручной вердикт «не подтверждено»); вызывается
     только после server-side проверки роли ccks_expert. Порядок — по дате ручного
     вердикта (classified_at): new — сначала свежие, old — сначала старые; pub_new/
-    pub_old — по дате публикации; неизвестный sort — ValueError. Фильтры — период
+    pub_old — по дате публикации; неизвестный sort — ValueError. Выдача постраничная:
+    ``limit`` записей с ``offset`` (``total`` — count_rejected_queue без лимита). Фильтры — период
     публикации, q_title, q_text и participant (разрешён: выборка read-only) — те же
     условия, что у count_rejected_queue. Состав выдачи — как у истории очереди: те же
     колонки без raw_text, reviewed_at = classified_at, decisions одним батч-запросом,
@@ -1625,9 +1633,10 @@ def list_rejected_queue(
             "record.classified_at AS reviewed_at "
             f"FROM {schema.T_RECORD} AS record "
             f"{where} "
-            f"ORDER BY {_REJECTED_SORTS[sort]} LIMIT :limit"
+            f"ORDER BY {_REJECTED_SORTS[sort]} LIMIT :limit OFFSET :offset"
         )
         params["limit"] = limit
+        params["offset"] = offset
         records = [dict(r) for r in s.execute(text(sql), params).mappings().all()]
         decisions = _verification_decisions_by_record(
             [rec["record_id"] for rec in records], session=s,
