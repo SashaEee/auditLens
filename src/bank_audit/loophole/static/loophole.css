@@ -503,6 +503,26 @@ mark.lp-hl { background: var(--qhl); color: inherit; border-radius: 2px; padding
 .lp-qh1 b { font-family: var(--serif); font-size: 19px; font-weight: 600; letter-spacing: -.01em; }
 .lp-qh1 > span { font-size: 12px; color: var(--ink-3); margin-left: auto; }
 .lp-qh1 .lp-icb[aria-pressed="true"] { background: var(--select-soft); color: var(--select); }
+/* Икона сортировки по дате публикации — кнопка .lp-dd у поля «Дата публикации»; встаёт
+   в один ряд с полями ввода. */
+.lp-qsortdate { align-self: flex-end; }
+/* Панель фильтров очереди: контейнер — компоненты фильтров DESIGN.md (.lp-fhead,
+   .lp-search, .lp-frow, .lp-period, .lp-dd, .lp-fchips); .lp-qfilter лишь отделяет её
+   от списка. Поле — подпись в типографике .lp-period (12 px, --ink-3) и готовый контрол.
+   Базовое правило селектора — одно: контрактные тесты читают первое правило. */
+.lp-qfilter { margin-bottom: 12px; }
+.lp-qf { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.lp-qf-l { font-size: 12px; color: var(--ink-3); }
+.lp-qf-grow { flex: 1 1 200px; }
+.lp-qf .lp-search { flex: none; width: 100%; }
+/* Поле «Участник ЦК» — input в виде .lp-dd: как поля ввода каталога, на всю ширину поля. */
+.lp-qfilter input.lp-dd { width: 100%; color: var(--ink); background: var(--paper-2); }
+/* Подсвеченный пункт подсказок (стрелки клавиатуры) — та же подложка выбора, что и hover. */
+.lp-pi-on, .lp-pi-on:hover { background: var(--select-soft); }
+/* Длинный текст чипа (идентификатор участника, запрос) усекается, а не раздвигает панель
+   (DESIGN.md §5: у детей flex — min-width: 0, у длинных строк — overflow-wrap). */
+.lp-qfilter .lp-fchip { max-width: 100%; min-width: 0; }
+.lp-fchip-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lp-qi {
   display: block; width: 100%; text-align: left; padding: 11px 16px 12px; border-bottom: 1px solid var(--hair);
   position: relative; transition: background-color var(--dur-quick);
@@ -834,6 +854,10 @@ mark.lp-hl { background: var(--qhl); color: inherit; border-radius: 2px; padding
   .lp-fbtn { display: inline-flex; }
   .lp-fhead { padding: 14px 14px 12px; }
   .lp-rd-head, .lp-qcard .lp-rd-head { top: 47px; }
+  .lp-qf-grow { flex-basis: 100%; }
+  /* Даты и икона сортировки — в один ряд: поля дат делят строку с иконой. */
+  .lp-qf-date { flex: 1 1 calc(100% - 76px); }
+  .lp-qf-date .lp-period input { flex: 1 1 100px; min-width: 0; }
 }
 @media (max-width: 592px) {
   .lp-rd-acts .lp-lbl { display: none; }

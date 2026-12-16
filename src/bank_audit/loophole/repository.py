@@ -1356,9 +1356,17 @@ def _verification_decisions_by_record(
 
 
 # Очередь — «сначала старые» (кто дольше ждёт решения) или по вероятности модели.
+# pub_new/pub_old — по дате публикации (у записей без неё — по дате сбора), как
+# «сначала новые» общей базы: COALESCE даёт одинаковый порядок в PostgreSQL и SQLite,
+# tiebreaker — record_id.
+_PUB_SORTS = {
+    "pub_new": "COALESCE(record.published_at, record.collected_at) DESC, record.record_id DESC",
+    "pub_old": "COALESCE(record.published_at, record.collected_at) ASC, record.record_id ASC",
+}
 _QUEUE_SORTS = {
     "old": "collected_at ASC, record_id ASC",
     "conf": "COALESCE(verdict_confidence, 0) DESC, collected_at ASC, record_id ASC",
+    **_PUB_SORTS,
 }
 _QUEUE_REVIEWED_AT_SQL = (
     "COALESCE(CASE WHEN record.verdict_model = 'manual' THEN record.classified_at "
@@ -1377,6 +1385,7 @@ _QUEUE_REVIEWED_AT_SQL = (
 _QUEUE_HISTORY_SORTS = {
     "new": f"{_QUEUE_REVIEWED_AT_SQL} DESC, record_id DESC",
     "old": f"{_QUEUE_REVIEWED_AT_SQL} ASC, record_id ASC",
+    **_PUB_SORTS,
 }
 # Отклонённая очередь — по дате ручного вердикта: для него classified_at — время
 # решения (update_verdict ставит CURRENT_TIMESTAMP), тяжёлый _QUEUE_REVIEWED_AT_SQL
@@ -1384,6 +1393,7 @@ _QUEUE_HISTORY_SORTS = {
 _REJECTED_SORTS = {
     "new": "record.classified_at DESC, record.record_id DESC",
     "old": "record.classified_at ASC, record.record_id ASC",
+    **_PUB_SORTS,
 }
 _QUEUE_CLASSIFICATIONS = {"all", "vulnerability", "fraud_scheme"}
 
@@ -1398,9 +1408,117 @@ def _verification_queue_scope(classification: str, history: bool) -> str:
     return "WHERE " + " AND ".join(clauses)
 
 
+# ── Фильтры очереди: период публикации, поиск, участник ЦК ──────────────────
+# Один сборщик условий для выдачи и подсчёта total обоих эндпоинтов — по образцу
+# _catalog_where, чтобы правила не разошлись. Базовые предикаты (_AWAITING_SQL,
+# история, _REJECTED_SQL) не меняются: условия добавляются через AND композитором
+# _queue_where. Параметры поиска именуются qt*/qx*, чтобы термы q_title и q_text
+# не пересекались; все термы обязательны (И), дефис — любой символ, как в каталоге.
+# Стог наименования — то, что список показывает как заголовок карточки (headline ||
+# title), без snippet/summary: они относятся к тексту поста.
+_QUEUE_TITLE_HAY = (
+    "REPLACE(REPLACE(LOWER(COALESCE(record.headline, '') || ' ' || "
+    "COALESCE(record.title, '')), 'ё', 'е'), 'э', 'е')"
+)
+# Стог содержания — полный текст, фрагмент и суть. raw_text участвует только
+# на сервере и в ответ не отдаётся; индекс 093 это выражение не покрывает.
+_QUEUE_TEXT_HAY = (
+    "REPLACE(REPLACE(LOWER(COALESCE(record.raw_text, '') || ' ' || "
+    "COALESCE(record.snippet, '') || ' ' || COALESCE(record.summary, '')), "
+    "'ё', 'е'), 'э', 'е')"
+)
+# Автор любого решения по записи — ручной вердикт (включая сменённые ранее)
+# или решение по снимку исследования (цепочка как в _ANY_DECISION_SQL).
+_PARTICIPANT_SQL = (
+    "(EXISTS (SELECT 1 FROM loophole_record_decision AS md "
+    "WHERE md.record_id = record.record_id AND md.decided_by = :participant) "
+    "OR EXISTS (SELECT 1 FROM loophole_preliminary_import AS verification_import "
+    "JOIN loophole_research_candidate AS candidate "
+    "ON candidate.research_id = verification_import.research_id "
+    "AND candidate.source_id = verification_import.source_id "
+    "JOIN loophole_verification_snapshot AS snapshot "
+    "ON snapshot.candidate_id = candidate.candidate_id "
+    "JOIN loophole_verification_decision AS decision "
+    "ON decision.snapshot_id = snapshot.snapshot_id "
+    "WHERE verification_import.record_id = record.record_id "
+    "AND decision.decided_by = :participant))"
+)
+
+
+def _queue_search_clauses(
+    query: str | None, hay: str, prefix: str,
+    clauses: list[str], params: dict[str, Any],
+) -> None:
+    """Условия поиска по стогу: каждый терм search_terms обязателен (И), дефис —
+    любой символ; если из запроса не вышло ни одного слова («по на») — фраза
+    целиком. Пустой или пробельный запрос фильтра не добавляет."""
+    if not (query and query.strip()):
+        return
+    terms = search_terms(query)
+    if terms:
+        for i, (_word, term) in enumerate(terms):
+            clauses.append(f"{hay} LIKE :{prefix}{i}")
+            params[f"{prefix}{i}"] = "%" + term.replace("-", "_") + "%"
+    else:
+        phrase = re.sub(r"[%_\\]", " ", _fold(query)).strip()
+        if phrase:
+            clauses.append(f"{hay} LIKE :{prefix}q")
+            params[f"{prefix}q"] = f"%{phrase}%"
+
+
+def _queue_filters(
+    *,
+    period_from: date | None = None,
+    period_to: date | None = None,
+    q_title: str | None = None,
+    q_text: str | None = None,
+    participant: str | None = None,
+) -> tuple[list[str], dict[str, Any]]:
+    """Условия фильтров очереди — общие для выдачи и подсчёта total.
+
+    Период — по published_at с семантикой общей базы (>= from, < to + 1 день):
+    записи без даты публикации под заданную границу не попадают, from > to даёт
+    пустую выборку, а не ошибку. Поиск — по наименованию (headline, title) и
+    содержанию (raw_text, snippet, summary), термы складываются по «И».
+    participant — автор любого решения; допустимость в ожидающем режиме проверяет
+    вызывающая сторона (_queue_participant).
+    """
+    clauses: list[str] = []
+    params: dict[str, Any] = {}
+    if period_from:
+        clauses.append("record.published_at >= :period_from")
+        params["period_from"] = period_from
+    if period_to:
+        clauses.append("record.published_at < :period_to")
+        params["period_to"] = period_to + timedelta(days=1)
+    _queue_search_clauses(q_title, _QUEUE_TITLE_HAY, "qt", clauses, params)
+    _queue_search_clauses(q_text, _QUEUE_TEXT_HAY, "qx", clauses, params)
+    if participant:
+        clauses.append(_PARTICIPANT_SQL)
+        params["participant"] = participant
+    return clauses, params
+
+
+def _queue_where(base_where: str, clauses: list[str]) -> str:
+    """Базовый предикат очереди + условия фильтров через AND."""
+    return base_where + (" AND " + " AND ".join(clauses) if clauses else "")
+
+
+def _queue_participant(participant: str | None, *, history: bool) -> str | None:
+    """Участник ЦК — фильтр только read-only выборок (история, отклонённые): у
+    ожидающих записей решений нет, поэтому параметр отклоняется (ValueError →
+    422), как classification=not_confirmed. Пустая строка — фильтра нет."""
+    if participant and not history:
+        raise ValueError("participant filter is only available in history mode")
+    return participant or None
+
+
 def list_verification_queue(
     *, limit: int = 500, sort: str = "old", classification: str = "all",
     history: bool = False, session=None,
+    period_from: date | None = None, period_to: date | None = None,
+    q_title: str | None = None, q_text: str | None = None,
+    participant: str | None = None,
 ) -> list[dict]:
     """Ожидающие решения или проверенные ЦК КС записи выбранного типа.
 
@@ -1408,11 +1526,19 @@ def list_verification_queue(
     не отдаётся (payload) — как и в list_records. Решения ЦК КС прикрепляются
     в rec["decisions"] одним батч-запросом. Вердикт модели (classification)
     и суть отдаются, чтобы карточка показывала предложение модели и историю.
+    Фильтры (период публикации, q_title, q_text, participant) — те же условия,
+    что у count_verification_queue: total не может разойтись с выдачей.
+    participant — только в истории (иначе ValueError).
     """
     sorts = _QUEUE_HISTORY_SORTS if history else _QUEUE_SORTS
     if sort not in sorts:
         raise ValueError(f"unknown queue sort: {sort}")
-    where = _verification_queue_scope(classification, history)
+    base_where = _verification_queue_scope(classification, history)
+    clauses, params = _queue_filters(
+        period_from=period_from, period_to=period_to, q_title=q_title, q_text=q_text,
+        participant=_queue_participant(participant, history=history),
+    )
+    where = _queue_where(base_where, clauses)
     reviewed_at = f", {_QUEUE_REVIEWED_AT_SQL} AS reviewed_at" if history else ""
     with _session(session) as s:
         sql = (
@@ -1426,7 +1552,7 @@ def list_verification_queue(
             f"{where} "
             f"ORDER BY {sorts[sort]} LIMIT :limit"
         )
-        params = {"limit": limit}
+        params["limit"] = limit
         if classification != "all":
             params["classification"] = classification
         records = [dict(r) for r in s.execute(text(sql), params).mappings().all()]
@@ -1444,30 +1570,51 @@ def list_verification_queue(
 
 def count_verification_queue(
     *, classification: str = "all", history: bool = False, session=None,
+    period_from: date | None = None, period_to: date | None = None,
+    q_title: str | None = None, q_text: str | None = None,
+    participant: str | None = None,
 ) -> int:
-    """Сколько записей в выбранной очереди или истории — без лимита выдачи."""
-    where = _verification_queue_scope(classification, history)
-    params = {} if classification == "all" else {"classification": classification}
+    """Сколько записей в выбранной очереди или истории — без лимита выдачи,
+    с теми же фильтрами, что у list_verification_queue."""
+    base_where = _verification_queue_scope(classification, history)
+    clauses, params = _queue_filters(
+        period_from=period_from, period_to=period_to, q_title=q_title, q_text=q_text,
+        participant=_queue_participant(participant, history=history),
+    )
+    if classification != "all":
+        params["classification"] = classification
     with _session(session) as s:
         return int(s.execute(
-            text(f"SELECT COUNT(*) FROM {schema.T_RECORD} AS record {where}"), params,
+            text(f"SELECT COUNT(*) FROM {schema.T_RECORD} AS record "
+                 f"{_queue_where(base_where, clauses)}"),
+            params,
         ).scalar_one())
 
 
 def list_rejected_queue(
     *, limit: int = 500, sort: str = "new", session=None,
+    period_from: date | None = None, period_to: date | None = None,
+    q_title: str | None = None, q_text: str | None = None,
+    participant: str | None = None,
 ) -> list[dict]:
     """Записи, отклонённые сотрудником ЦК КС, — очередь вкладки «Отклонено ЦК».
 
     Правило выборки — _REJECTED_SQL (ручной вердикт «не подтверждено»); вызывается
     только после server-side проверки роли ccks_expert. Порядок — по дате ручного
-    вердикта (classified_at): new — сначала свежие, old — сначала старые; неизвестный
-    sort — ValueError. Состав выдачи — как у истории очереди: те же колонки без
-    raw_text, reviewed_at = classified_at, decisions одним батч-запросом, copy_ids
-    внутри среза, bank_inferred как bool.
+    вердикта (classified_at): new — сначала свежие, old — сначала старые; pub_new/
+    pub_old — по дате публикации; неизвестный sort — ValueError. Фильтры — период
+    публикации, q_title, q_text и participant (разрешён: выборка read-only) — те же
+    условия, что у count_rejected_queue. Состав выдачи — как у истории очереди: те же
+    колонки без raw_text, reviewed_at = classified_at, decisions одним батч-запросом,
+    copy_ids внутри среза, bank_inferred как bool.
     """
     if sort not in _REJECTED_SORTS:
         raise ValueError(f"unknown rejected queue sort: {sort}")
+    clauses, params = _queue_filters(
+        period_from=period_from, period_to=period_to, q_title=q_title, q_text=q_text,
+        participant=participant or None,
+    )
+    where = _queue_where(f"WHERE {_REJECTED_SQL}", clauses)
     with _session(session) as s:
         sql = (
             "SELECT record_id, title, url, snippet, domain, trust_score, "
@@ -1477,10 +1624,11 @@ def list_rejected_queue(
             "headline, summary_doubt, bank_inferred, "
             "record.classified_at AS reviewed_at "
             f"FROM {schema.T_RECORD} AS record "
-            f"WHERE {_REJECTED_SQL} "
+            f"{where} "
             f"ORDER BY {_REJECTED_SORTS[sort]} LIMIT :limit"
         )
-        records = [dict(r) for r in s.execute(text(sql), {"limit": limit}).mappings().all()]
+        params["limit"] = limit
+        records = [dict(r) for r in s.execute(text(sql), params).mappings().all()]
         decisions = _verification_decisions_by_record(
             [rec["record_id"] for rec in records], session=s,
         )
@@ -1493,12 +1641,43 @@ def list_rejected_queue(
         return records
 
 
-def count_rejected_queue(*, session=None) -> int:
-    """Сколько записей отклонено сотрудником ЦК КС — без лимита выдачи."""
+def count_rejected_queue(
+    *, session=None, period_from: date | None = None, period_to: date | None = None,
+    q_title: str | None = None, q_text: str | None = None,
+    participant: str | None = None,
+) -> int:
+    """Сколько записей отклонено сотрудником ЦК КС — без лимита выдачи, с теми же
+    фильтрами, что у list_rejected_queue."""
+    clauses, params = _queue_filters(
+        period_from=period_from, period_to=period_to, q_title=q_title, q_text=q_text,
+        participant=participant or None,
+    )
+    where = _queue_where(f"WHERE {_REJECTED_SQL}", clauses)
     with _session(session) as s:
         return int(s.execute(
-            text(f"SELECT COUNT(*) FROM {schema.T_RECORD} AS record WHERE {_REJECTED_SQL}"),
+            text(f"SELECT COUNT(*) FROM {schema.T_RECORD} AS record {where}"),
+            params,
         ).scalar_one())
+
+
+def list_queue_participants(*, session=None) -> list[dict]:
+    """Авторы решений ЦК КС для фильтра «Участник ЦК» — различные непустые
+    идентификаторы из журнала ручных вердиктов и журнала решений по снимкам, по
+    возрастанию; name — ФИО из loophole_principal.display_name (поддерживается
+    authorization.touch_principal) или None, если оно не известно. Вызывается только
+    после server-side проверки роли ccks_expert: список раскрывает логины экспертов."""
+    with _session(session) as s:
+        rows = s.execute(text(
+            "SELECT d.decided_by AS user_id, p.display_name AS name FROM ("
+            "SELECT decided_by FROM loophole_record_decision "
+            "WHERE decided_by IS NOT NULL AND decided_by <> '' "
+            "UNION "
+            "SELECT decided_by FROM loophole_verification_decision "
+            "WHERE decided_by IS NOT NULL AND decided_by <> '') AS d "
+            "LEFT JOIN loophole_principal AS p ON p.username = d.decided_by "
+            "ORDER BY 1"
+        )).mappings().all()
+        return [{"user_id": row["user_id"], "name": row["name"]} for row in rows]
 
 
 def touch_workspace(workspace_id: int, *, session=None) -> None:

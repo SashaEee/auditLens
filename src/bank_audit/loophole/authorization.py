@@ -118,6 +118,41 @@ def log_auth_event(username: str, action: str, decision: str, *, session=None) -
         log.warning("[authorization] не удалось записать аудит %s/%s: %s", action, decision, e)
 
 
+
+def touch_principal(user: CurrentUser, *, session=None) -> None:
+    """Поддерживает loophole_principal (username, display_name) — источник ФИО для
+    фильтра «Участник ЦК» (GET /queue/participants).
+
+    Имя берётся из X-Authentik-Name доверенного principal; пишем только когда строки
+    нет или имя изменилось, чтобы не писать в таблицу на каждый запрос. Успешный запрос
+    передаёт request-сессию (как аудит), отдельная best-effort сессия — запасной путь.
+    """
+    name = (user.name or "").strip() or None
+    params = {"u": user.username, "n": name}
+    select = text(f"SELECT display_name FROM {schema.T_PRINCIPAL} WHERE username = :u LIMIT 1")
+    insert = text(f"INSERT INTO {schema.T_PRINCIPAL} (username, display_name) VALUES (:u, :n)")
+    update = text(
+        f"UPDATE {schema.T_PRINCIPAL} SET display_name = :n, updated_at = CURRENT_TIMESTAMP "
+        "WHERE username = :u"
+    )
+    if session is not None:
+        row = session.execute(select, params).first()
+        if row is None:
+            session.execute(insert, params)
+        elif (row[0] or None) != name:
+            session.execute(update, params)
+        return
+    try:
+        with db.session() as own:
+            row = own.execute(select, params).first()
+            if row is None:
+                own.execute(insert, params)
+            elif (row[0] or None) != name:
+                own.execute(update, params)
+    except SQLAlchemyError as e:
+        log.warning("[authorization] не удалось обновить principal %s: %s",
+                    user.username, type(e).__name__)
+
 def require_member(user: CurrentUser, *, session) -> CurrentUser:
     """Граница базового доступа: trusted principal без истории допущен по умолчанию.
 

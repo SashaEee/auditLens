@@ -4,6 +4,8 @@
 const { useState, useEffect, useRef, useCallback, useMemo } = React;
 
 const API = "/api/loophole";
+// Пустые фильтры очереди — общий источник для ref, state и сброса.
+const QUEUE_FILTERS_EMPTY = Object.freeze({period_from: "", period_to: "", q_title: "", q_text: "", participant: ""});
 
 // Размер страницы общей базы (дублирует верхнюю границу limit на бэкенде).
 const PAGE_SIZE = 50;
@@ -564,6 +566,44 @@ function LoopholeApp() {
   // refs — потому что loadQueue (useCallback без зависимостей) не видит актуального view.
   const queueFilterRef = useRef({classification: "vulnerability", history: false, rejected: false});
   const queueRequestRef = useRef(0);
+  // ── Фильтры очереди: период публикации, поиск по наименованию и тексту, участник ЦК.
+  // Общие для трёх вкладок и переживающие «Историю». ref — источник для loadQueue
+  // (useCallback без зависимостей), state — для отрисовки панели. participant —
+  // только в read-only режимах (история, отклонённые): в ожидающей очереди сервер
+  // отвечает на него 422.
+  const queueFiltersRef = useRef({...QUEUE_FILTERS_EMPTY});
+  const [queueFilters, setQueueFilters] = useState({...QUEUE_FILTERS_EMPTY});
+  const queueFiltersActive = !!(queueFilters.period_from || queueFilters.period_to
+    || queueFilters.q_title.trim() || queueFilters.q_text.trim() || queueFilters.participant);
+  const [queueParticipants, setQueueParticipants] = useState(null);   // null — ещё не запрошен
+  const queueTitleRef = useRef(null);                  // «/» в очереди фокусирует «Наименование»
+  const [queueFiltersOpen, setQueueFiltersOpen] = useState(false);   // «Фильтры» за кнопкой на ≤672
+  // Поле «Участник ЦК»: текст поиска (логин или ФИО) и подсвеченный пункт подсказок.
+  const participantLabel = (p) => p.user_id === "anonymous" ? "Без авторизации" : (p.name || p.user_id);
+  const [queueParticipantQuery, setQueueParticipantQuery] = useState("");
+  const [queueParticipantIndex, setQueueParticipantIndex] = useState(0);
+  // «Текст» — живой поиск: контролируемое поле; от трёх символов фильтр применяется
+  // через 350 мс после ввода (антидребезг только при наборе — DESIGN.md §7).
+  const [queueTextDraft, setQueueTextDraft] = useState("");
+  useEffect(() => {
+    const typed = queueTextDraft.trim();
+    const next = typed.length >= 3 ? typed : "";
+    if (next === queueFilters.q_text) return undefined;
+    const timer = setTimeout(() => applyQueueFilters({q_text: next}), 350);
+    return () => clearTimeout(timer);
+  }, [queueTextDraft]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Поле следует за фильтром, когда тот изменился извне (сброс, чип), а не набором текста.
+  useEffect(() => {
+    const derived = queueTextDraft.trim().length >= 3 ? queueTextDraft.trim() : "";
+    if (derived !== queueFilters.q_text) setQueueTextDraft(queueFilters.q_text);
+  }, [queueFilters.q_text]); // eslint-disable-line react-hooks/exhaustive-deps
+  const queueParticipantsAskedRef = useRef(false);
+  // Поле следует за выбранным участником (сброс, чип, переключение режима, поздно пришедшее ФИО);
+  // хук — в блоке хуков, до ранних return компонента.
+  useEffect(() => {
+    const selected = (queueParticipants || []).find(p => p.user_id === queueFilters.participant);
+    setQueueParticipantQuery(selected ? participantLabel(selected) : "");
+  }, [queueFilters.participant, queueParticipants]); // eslint-disable-line react-hooks/exhaustive-deps
   const isQueueView = view === "queue" || view === "queue_schemes" || view === "queue_rejected";
   // Режим «только чтение» — история очереди или отклонённая очередь: без формы решения,
   // клавиш 1/2/3 и ⌘Enter; «Скорректировать вердикт» — при canMarkVerdict.
@@ -1091,6 +1131,16 @@ function LoopholeApp() {
         classification: queueFilterRef.current.classification,
         history: String(queueFilterRef.current.history),
       });
+      // Фильтры уходят в обеих ветках; participant — только в read-only режимах
+      // (история, отклонённые): в ожидающей очереди сервер отвечает 422.
+      const filters = queueFiltersRef.current;
+      if (filters.period_from) params.set("period_from", filters.period_from);
+      if (filters.period_to) params.set("period_to", filters.period_to);
+      if (filters.q_title.trim()) params.set("q_title", filters.q_title.trim());
+      if (filters.q_text.trim()) params.set("q_text", filters.q_text.trim());
+      if ((rejected || queueFilterRef.current.history) && filters.participant) {
+        params.set("participant", filters.participant);
+      }
       const r = await fetch(`${API}${rejected ? "/queue/rejected" : "/queue"}?${params.toString()}`);
       if (requestGeneration !== queueRequestRef.current) return;
       if (r.status === 401 || r.status === 403) {
@@ -1130,11 +1180,45 @@ function LoopholeApp() {
     }
   }, []);
 
+  // ── Фильтры очереди: применение, сброс и список участников ──────────────
+  const applyQueueFilters = (patch) => {
+    queueFiltersRef.current = {...queueFiltersRef.current, ...patch};
+    setQueueFilters(queueFiltersRef.current);
+    setQueueSelectedId(null);
+    loadQueue();
+  };
+  const resetQueueFilters = () => applyQueueFilters({...QUEUE_FILTERS_EMPTY});
+  // Список участников ЦК для фильтра в read-only режимах: запрашивается один раз
+  // за сессию; при сбое — пустой список, выбор «Все участники» остаётся, доступом
+  // управляет ответ самой очереди.
+  const loadQueueParticipants = useCallback(async () => {
+    if (queueParticipantsAskedRef.current) return;
+    queueParticipantsAskedRef.current = true;
+    try {
+      const r = await fetch(`${API}/queue/participants`);
+      if (!r.ok) return;
+      const d = await r.json();
+      setQueueParticipants(Array.isArray(d.participants) ? d.participants : []);
+    } catch (e) {
+      setQueueParticipants([]);
+    }
+  }, []);
+
+  // Переход в ожидающий режим сбрасывает только участника ЦК (сервер ответил бы 422);
+  // остальные фильтры переживают переключение вкладок и режима.
+  const dropQueueParticipant = () => {
+    if (!queueFiltersRef.current.participant) return;
+    queueFiltersRef.current = {...queueFiltersRef.current, participant: ""};
+    setQueueFilters(queueFiltersRef.current);
+  };
+
   const toggleQueueHistory = () => {
     const history = !queueFilterRef.current.history;
     const sort = history ? "new" : "old";
     queueFilterRef.current.history = history;
     queueSortRef.current = sort;
+    if (!history) dropQueueParticipant();
+    if (history) loadQueueParticipants();
     setQueueHistory(history);
     setQSort(sort);
     setQueueRecords([]);
@@ -1158,9 +1242,14 @@ function LoopholeApp() {
       // нормализация: сервер отвечает 422 на чужой sort.
       if (!rejected) {
         const history = queueFilterRef.current.history;
-        const allowed = history ? ["new", "old"] : ["old", "conf"];
+        const allowed = history ? ["new", "old", "pub_new", "pub_old"]
+          : ["old", "conf", "pub_new", "pub_old"];
         if (!allowed.includes(queueSortRef.current)) queueSortRef.current = history ? "new" : "old";
       }
+      // Фильтры (refs) сохраняются между вкладками; в read-only представлении
+      // подгружаем список участников для «Участника ЦК».
+      if (rejected || queueFilterRef.current.history) loadQueueParticipants();
+      else dropQueueParticipant();            // ожидающая вкладка — участник ЦК сбрасывается
       setQSort(rejected ? rejectedSortRef.current : queueSortRef.current);
       setQueueRejected(rejected);
       setQueueRecords([]);
@@ -2549,6 +2638,7 @@ function LoopholeApp() {
       if (isQueueView) {
         if (key === "j" || key === "о") { e.preventDefault(); moveQueue(1); }
         else if (key === "k" || key === "л") { e.preventDefault(); moveQueue(-1); }
+        else if (e.key === "/") { e.preventDefault(); if (queueTitleRef.current) queueTitleRef.current.focus(); }
         else if (["1", "2", "3"].includes(e.key) && qSel && canMarkVerdict && !queueReadOnly) {
           setDraft(qSel.record_id, {cls: ["vulnerability", "fraud_scheme", "not_confirmed"][Number(e.key) - 1]});
         }
@@ -3260,8 +3350,147 @@ function LoopholeApp() {
     );
   };
 
+  // ── Панель фильтров очереди: наименование, текст, период публикации, участник ЦК ──
+  // Собрана из компонентов фильтров DESIGN.md (§5): .lp-fhead с рядом поиска .lp-search
+  // (40 px, иконка, «/»), строкой контролов .lp-frow (.lp-period, .lp-dd), которая на ≤672
+  // уходит за кнопку .lp-fbtn, и чипами активных фильтров .lp-fchip со сбросом. Подписи
+  // полей — типографика .lp-period (12 px, --ink-3). Скрывается только при отказе в
+  // доступе: иначе при пустой выборке пользователь не смог бы изменить фильтр. Текстовые
+  // поля фиксируются по Enter или потере фокуса и только при изменении — запроса на
+  // каждый символ нет (uncontrolled + key по зафиксированному значению).
+  const commitQueueText = (e) => {
+    if (e.key === "Enter") { e.preventDefault(); e.currentTarget.blur(); }
+  };
+  const blurQueueText = (key) => (e) => {
+    const value = e.currentTarget.value;
+    if (value !== queueFilters[key]) applyQueueFilters({[key]: value});
+  };
+  const queueFilterChips = [];
+  if (queueFilters.q_title.trim()) queueFilterChips.push(["q_title", `«${queueFilters.q_title.trim()}»`]);
+  if (queueFilters.q_text.trim()) queueFilterChips.push(["q_text", `«${queueFilters.q_text.trim()}»`]);
+  if (queueFilters.period_from || queueFilters.period_to) {
+    queueFilterChips.push(["period", `${queueFilters.period_from ? fmtDay(queueFilters.period_from) : "…"} — ${queueFilters.period_to ? fmtDay(queueFilters.period_to) : "…"}`]);
+  }
+  if (queueFilters.participant) {
+    queueFilterChips.push(["participant", queueFilters.participant === "anonymous" ? "Без авторизации" : queueFilters.participant]);
+  }
+  const dropQueueFilter = (key) => key === "period"
+    ? applyQueueFilters({period_from: "", period_to: ""})
+    : applyQueueFilters({[key]: ""});
+  // Сортировка по дате публикации — отдельная иконка в панели (вместо системного списка):
+  // клик перебирает pub_new → pub_old → порядок режима; выбор в «Порядке» её снимает.
+  const pubSort = qSort === "pub_new" || qSort === "pub_old" ? qSort : null;
+  const pubSortTitle = pubSort === "pub_new" ? "По дате публикации: сначала свежие"
+    : pubSort === "pub_old" ? "По дате публикации: сначала старые"
+    : "Сортировать по дате публикации";
+  const cyclePubSort = () => pickQueueSort(pubSort === "pub_new" ? "pub_old"
+    : pubSort === "pub_old" ? (queueReadOnly ? "new" : "old") : "pub_new");
+  // «Участник ЦК» — поле с подсказками: поиск по логину и ФИО без учёта регистра.
+  const participantQuery = queueParticipantQuery.trim().toLowerCase();
+  const queueParticipantOptions = (queueParticipants || []).filter(p => !participantQuery
+    || (p.user_id || "").toLowerCase().includes(participantQuery)
+    || (p.name || "").toLowerCase().includes(participantQuery));
+  const selectedParticipant = (queueParticipants || []).find(p => p.user_id === queueFilters.participant);
+  const pickQueueParticipant = (p) => {
+    applyQueueFilters({participant: p.user_id});
+    setQueueParticipantQuery(participantLabel(p));
+    setPop(null);
+  };
+  const queueFilterPanel = (
+    <div className="lp-card lp-fhead lp-qfilter" role="search" aria-label="Фильтры очереди">
+      <div className="lp-srow">
+        <label className="lp-qf lp-qf-grow">
+          <span className="lp-qf-l">Наименование</span>
+          <span className="lp-search">
+            <Icon name="search" />
+            <input ref={queueTitleRef} type="search" key={"t:" + queueFilters.q_title} defaultValue={queueFilters.q_title}
+                   onBlur={blurQueueText("q_title")} onKeyDown={commitQueueText}
+                   placeholder="«кэшбэк», «СБП» — заголовок или название" autoComplete="off" />
+            <span className="lp-kbd" aria-hidden="true">/</span>
+          </span>
+        </label>
+        <label className="lp-qf lp-qf-grow">
+          <span className="lp-qf-l">Текст</span>
+          <span className="lp-search">
+            <Icon name="search" />
+            <input type="search" value={queueTextDraft} onChange={e => setQueueTextDraft(e.target.value)}
+                   placeholder="«скрытая комиссия», «самозапрет» — от 3 символов ищем по мере ввода" />
+          </span>
+        </label>
+        <button type="button" className="lp-btn lp-fbtn" aria-expanded={queueFiltersOpen}
+                onClick={() => setQueueFiltersOpen(o => !o)}>
+          <Icon name="filter" />Фильтры{queueFilterChips.length ? ` · ${queueFilterChips.length}` : ""}
+        </button>
+      </div>
+      <div className={"lp-frow" + (queueFiltersOpen ? " lp-frow-show" : "")}>
+        <div className="lp-qf lp-qf-date">
+          <span className="lp-qf-l">Дата публикации</span>
+          <div className="lp-period">
+            <span aria-hidden="true">с</span>
+            <input aria-label="Дата публикации — с" type="date" value={queueFilters.period_from}
+                   onChange={e => applyQueueFilters({period_from: e.target.value})} />
+            <span aria-hidden="true">по</span>
+            <input aria-label="Дата публикации — по" type="date" value={queueFilters.period_to}
+                   onChange={e => applyQueueFilters({period_to: e.target.value})} />
+          </div>
+        </div>
+        <button type="button" className={"lp-dd lp-qsortdate" + (pubSort ? " lp-dd-on" : "")}
+                aria-pressed={pubSort ? "true" : "false"} title={pubSortTitle} aria-label={pubSortTitle}
+                onClick={cyclePubSort}>
+          <Icon name="clock" /><Icon name={pubSort === "pub_old" ? "up" : "down"} size={14} />
+        </button>
+        {queueReadOnly && (
+          <label className="lp-qf lp-qf-grow">
+            <span className="lp-qf-l">Участник ЦК</span>
+            <input className={"lp-dd" + (queueFilters.participant ? " lp-dd-on" : "")} type="text"
+                   role="combobox" aria-haspopup="listbox" aria-autocomplete="list"
+                   aria-expanded={!!(pop && pop.kind === "participant")} aria-controls="lp-participant-list"
+                   data-pop-anchor="participant" autoComplete="off" placeholder="Все участники"
+                   value={queueParticipantQuery}
+                   onFocus={e => { setQueueParticipantIndex(0);
+                     setPop({kind: "participant", rect: e.currentTarget.getBoundingClientRect()}); }}
+                   onBlur={() => {
+                     setPop(prev => prev && prev.kind === "participant" ? null : prev);
+                     setQueueParticipantQuery(selectedParticipant ? participantLabel(selectedParticipant) : "");
+                   }}
+                   onChange={e => {
+                     setQueueParticipantQuery(e.target.value);
+                     setQueueParticipantIndex(0);
+                     if (!e.target.value) applyQueueFilters({participant: ""});
+                     if (!(pop && pop.kind === "participant")) {
+                       setPop({kind: "participant", rect: e.currentTarget.getBoundingClientRect()});
+                     }
+                   }}
+                   onKeyDown={e => {
+                     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                       e.preventDefault();
+                       setQueueParticipantIndex(i => Math.max(0, Math.min(queueParticipantOptions.length - 1,
+                         i + (e.key === "ArrowDown" ? 1 : -1))));
+                     } else if (e.key === "Enter" && queueParticipantOptions[queueParticipantIndex]) {
+                       e.preventDefault(); pickQueueParticipant(queueParticipantOptions[queueParticipantIndex]);
+                     }
+                   }} />
+          </label>
+        )}
+      </div>
+      {queueFilterChips.length > 0 && (
+        <div className="lp-fchips">
+          {queueFilterChips.map(([key, text]) => (
+            <span key={key} className="lp-fchip"><span className="lp-fchip-t">{text}</span>
+              <button type="button" aria-label={`Убрать фильтр ${text}`} onClick={() => dropQueueFilter(key)}>
+                <Icon name="x" size={12} />
+              </button>
+            </span>
+          ))}
+          <button type="button" className="lp-btn-text" onClick={resetQueueFilters}>Сбросить фильтры</button>
+        </div>
+      )}
+    </div>
+  );
+
   const queuePanel = (
     <section className="lp-panel" id={`lp-panel-${view}`} role="tabpanel" aria-labelledby={`lp-tab-${view}`}>
+      {!queueDenied && queueFilterPanel}
       {queueDenied ? (
         <section className="lp-card"><div className="lp-state">
           <div className="lp-state-ic"><Icon name="shield" size={20} /></div>
@@ -3281,17 +3510,22 @@ function LoopholeApp() {
         </div></section>
       ) : !queueList.length ? (
         <section className="lp-card"><div className="lp-state">
-          <div className={"lp-state-ic" + (queueReadOnly ? "" : " lp-state-ic-ok")}>
-            <Icon name={queueRejected ? "inbox" : queueHistory ? "hist" : "check"} size={20} /></div>
-          <p className="lp-state-t">{queueRejected ? "Нет отклонённых записей"
+          {/* При активных фильтрах пустая выборка — «ничего не найдено», а не «разобрана». */}
+          <div className={"lp-state-ic" + (queueReadOnly || queueFiltersActive ? "" : " lp-state-ic-ok")}>
+            <Icon name={queueFiltersActive ? "search" : queueRejected ? "inbox" : queueHistory ? "hist" : "check"} size={20} /></div>
+          <p className="lp-state-t">{queueFiltersActive ? "Ничего не найдено по заданным фильтрам"
+            : queueRejected ? "Нет отклонённых записей"
             : queueHistory ? "История пока пуста"
             : view === "queue_schemes" ? "Очередь схем разобрана" : "Очередь лазеек разобрана"}</p>
-          <p className="lp-state-x">{queueRejected
+          <p className="lp-state-x">{queueFiltersActive
+            ? "Измените фильтры выше или сбросьте их, чтобы увидеть остальные записи."
+            : queueRejected
             ? "Записи появятся здесь, когда эксперт ЦК КС отметит пост как «не лазейка и не схема»."
             : queueHistory
             ? "Проверенные записи этого типа появятся здесь после решения эксперта ЦК КС."
             : "Новые записи появятся после сбора источников и исследований агента."}</p>
           <div className="lp-state-a">
+            {queueFiltersActive && <button type="button" className="lp-btn lp-btn-primary" onClick={resetQueueFilters}>Сбросить фильтры</button>}
             {!queueRejected && <button type="button" className="lp-btn" onClick={toggleQueueHistory}>
               <Icon name={queueHistory ? "inbox" : "hist"} />{queueHistory ? "К текущей очереди" : "История"}</button>}
             {(queueRejected || !queueHistory) && <button type="button" className="lp-btn" onClick={() => setView("catalog")}>Открыть базу</button>}
@@ -3703,6 +3937,33 @@ function LoopholeApp() {
     const left = Math.max(8, Math.min((pop.kind === "case" ? pop.rect.right - width : pop.rect.left),
       window.innerWidth - width - 8));
     const style = {left, top: pop.rect.bottom + 6, width};
+    if (pop.kind === "participant") {
+      // Подсказки «Участник ЦК»: фильтр по логину и ФИО уже применён в queueParticipantOptions.
+      return (
+        <div className="lp-pop lp-pop-participants" style={style} role="listbox" id="lp-participant-list"
+             aria-label="Участники ЦК">
+          <div className="lp-pop-list">
+            {queueParticipantOptions.length === 0 && (
+              <p className="lp-pop-p">{queueParticipants ? "Никого не найдено." : "Список участников недоступен."}</p>)}
+            {queueParticipantOptions.map((p, i) => (
+              <button key={p.user_id} type="button" role="option"
+                      aria-selected={p.user_id === queueFilters.participant}
+                      className={"lp-pi" + (i === queueParticipantIndex ? " lp-pi-on" : "")}
+                      onMouseDown={e => e.preventDefault()} onClick={() => pickQueueParticipant(p)}>
+                <span>{participantLabel(p)}</span>
+                {p.name && <span className="lp-pi-n">{p.user_id}</span>}
+              </button>
+            ))}
+          </div>
+          <div className="lp-pop-f">
+            <button type="button" className="lp-btn-text" onMouseDown={e => e.preventDefault()}
+                    onClick={() => { applyQueueFilters({participant: ""}); setQueueParticipantQuery(""); setPop(null); }}>
+              Все участники</button>
+            <button type="button" className="lp-btn lp-btn-primary lp-btn-sm" onClick={() => setPop(null)}>Готово</button>
+          </div>
+        </div>
+      );
+    }
     if (pop.kind === "banks") {
       // Банки текущего среза (со счётчиками); пока сводки нет — справочник.
       // Коды-синонимы одного банка (sber / sberbank) показываются одной строкой.

@@ -57,6 +57,9 @@ def get_user_id(
     401 — без principal, 403 — при явно неактивной membership.
     Переопределяется в тестах через app.dependency_overrides."""
     principal = authorization.require_member(user, session=session)
+    # Отображаемое имя (X-Authentik-Name) — источник ФИО для фильтра «Участник ЦК»;
+    # пишется в request-сессию (успешный путь — как аудит) и только при отсутствии/изменении.
+    authorization.touch_principal(principal, session=session)
     return principal.username
 
 
@@ -98,24 +101,38 @@ def verification_queue(
     sort: str = "old",
     classification: str = "all",
     history: bool = False,
+    period_from: date | None = None,
+    period_to: date | None = None,
+    q_title: str | None = None,
+    q_text: str | None = None,
+    participant: str | None = None,
     user_id: str = Depends(get_user_id),
     session=Depends(get_session),
 ):
     """Очередь или история верификации ЦК КС с серверным фильтром типа.
 
     Роль перечитывается из БД на каждый запрос. ``sort``: old — кто дольше
-    ждёт, conf — по вероятности модели; в истории new/old — по дате проверки.
-    ``total`` — все записи выбранного среза без лимита выдачи.
+    ждёт, conf — по вероятности модели; в истории new/old — по дате проверки;
+    pub_new/pub_old — по дате публикации. Необязательные фильтры (аддитивно,
+    без них ответ прежний): ``period_from``/``period_to`` — даты ГГГГ-ММ-ДД по
+    дате публикации поста, ``q_title`` — по заголовку и названию, ``q_text`` —
+    по тексту поста, фрагменту и сути, ``participant`` — автор любого решения
+    (только при ``history=true``, иначе 422). ``total`` — все записи среза под
+    теми же фильтрами без лимита выдачи.
     """
     authorization.require_role(
         user_id, authorization.ROLE_CCKS_EXPERT, action="queue_access", session=session,
     )
+    filters = {
+        "period_from": period_from, "period_to": period_to, "q_title": q_title,
+        "q_text": q_text, "participant": participant,
+    }
     try:
         records = repo.list_verification_queue(
-            sort=sort, classification=classification, history=history, session=session,
+            sort=sort, classification=classification, history=history, session=session, **filters,
         )
         total = repo.count_verification_queue(
-            classification=classification, history=history, session=session,
+            classification=classification, history=history, session=session, **filters,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -125,24 +142,52 @@ def verification_queue(
 @router.get("/queue/rejected")
 def rejected_queue(
     sort: str = "new",
+    period_from: date | None = None,
+    period_to: date | None = None,
+    q_title: str | None = None,
+    q_text: str | None = None,
+    participant: str | None = None,
     user_id: str = Depends(get_user_id),
     session=Depends(get_session),
 ):
     """Записи, отклонённые сотрудником ЦК КС, — вкладка «Отклонено ЦК».
 
     Та же граница роли, что у GET /queue: роль перечитывается из БД на каждый
-    запрос. ``sort``: new/old — по дате ручного вердикта. ``total`` — все записи
-    выборки без лимита выдачи. Полный текст записи не отдаётся.
+    запрос. ``sort``: new/old — по дате ручного вердикта, pub_new/pub_old — по
+    дате публикации. Фильтры — те же, что у GET /queue (``participant`` разрешён:
+    выборка read-only). ``total`` — все записи выборки под фильтрами без лимита.
+    Полный текст записи не отдаётся.
     """
     authorization.require_role(
         user_id, authorization.ROLE_CCKS_EXPERT, action="queue_access", session=session,
     )
+    filters = {
+        "period_from": period_from, "period_to": period_to, "q_title": q_title,
+        "q_text": q_text, "participant": participant,
+    }
     try:
-        records = repo.list_rejected_queue(sort=sort, session=session)
-        total = repo.count_rejected_queue(session=session)
+        records = repo.list_rejected_queue(sort=sort, session=session, **filters)
+        total = repo.count_rejected_queue(session=session, **filters)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {"records": records, "count": len(records), "total": total}
+
+
+@router.get("/queue/participants")
+def queue_participants(
+    user_id: str = Depends(get_user_id),
+    session=Depends(get_session),
+):
+    """Авторы решений ЦК КС для фильтра «Участник ЦК» — различные, по возрастанию.
+
+    Та же граница роли, что у GET /queue: список раскрывает логины экспертов,
+    роль перечитывается из БД на каждый запрос, отказ → 401/403 и запись в
+    журнале аудита авторизации.
+    """
+    authorization.require_role(
+        user_id, authorization.ROLE_CCKS_EXPERT, action="queue_access", session=session,
+    )
+    return {"participants": repo.list_queue_participants(session=session)}
 
 
 class SubmitResearchCandidateRequest(BaseModel):

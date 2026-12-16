@@ -200,6 +200,10 @@ def _runtime_html(
           window.__catalogUrls.push(url);
           return jsonResponse({{records: {records_json}}});
         }}
+        // Явная ветка выше общей /queue: иначе список участников получил бы ответ очереди.
+        if (url.includes("/queue/participants")) {{
+          return jsonResponse({{participants: [{{user_id: "expert.ivanova"}}]}});
+        }}
         if (url.includes("/queue")) {{
           return window.__denyProtected
             ? jsonResponse({{detail: "forbidden"}}, 403)

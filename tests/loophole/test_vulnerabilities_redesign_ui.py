@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
+from urllib.parse import unquote
 
 import pytest
 from playwright.sync_api import Browser, expect, sync_playwright
@@ -137,12 +138,24 @@ window.fetch = async (input, init = {}) => {
     "Content-Disposition": 'attachment; filename="AuditLens_uyazvimosti_2026-09-27.xlsx"'}});
   if (url.endsWith("/api/cases") && method === "GET") return J({cases: [{case_id: 7, title: "СБП и кэшбэк", items: 2}]});
   if (/\/api\/cases\/\d+\/items/.test(url)) return J({item_id: 1});
+  // Явная ветка выше общей /queue: иначе список участников получил бы ответ очереди.
+  if (url.includes("/queue/participants")) {
+    if (cfg.participantsFail) return J({detail: "boom"}, cfg.participantsFail);
+    return J({participants: cfg.participants || [
+      {user_id: "anonymous", name: null},
+      {user_id: "expert.ivanova", name: "Иванова И. И."},
+      {user_id: "expert.petrov", name: "Петров П. П."}]});
+  }
   if (url.includes("/queue/rejected")) {
     if (cfg.rejectedFails === "network") throw new TypeError("Failed to fetch");
     if (cfg.rejectedFails) return J({detail: "boom"}, cfg.rejectedFails);
     if (cfg.rejectedDenied || window.__rejectQueue) return J({detail: "no"}, 403);
     if (cfg.rejectedEmpty) return J({records: [], count: 0, total: 0});
-    const rows = ALL_ROWS.filter(r => r.verdict_model === "manual" && r.classification === "not_confirmed")
+    const rq = new URLSearchParams(url.split("?")[1] || "");
+    const rqt = (rq.get("q_title") || "").trim().toLowerCase(), rpart = rq.get("participant");
+    const rows = ALL_ROWS.filter(r => r.verdict_model === "manual" && r.classification === "not_confirmed"
+      && (!rqt || r.title.toLowerCase().includes(rqt))
+      && (!rpart || rpart === "expert.ivanova"))
       .map(r => Object.assign({}, r, {decisions: [], reviewed_at: r.classified_at}));
     return J({records: rows, count: rows.length, total: rows.length});
   }
@@ -150,8 +163,17 @@ window.fetch = async (input, init = {}) => {
     if (cfg.slowQueue) await new Promise(resolve => setTimeout(resolve, 600));
     const q = new URLSearchParams(url.split("?")[1] || "");
     const history = q.get("history") === "true", cls = q.get("classification");
+    // Фильтры очереди: наименование — по title, текст — по snippet, период — по
+    // published_at, участник — записи с ручным вердиктом (у них есть автор).
+    const qt = (q.get("q_title") || "").trim().toLowerCase(), qx = (q.get("q_text") || "").trim().toLowerCase();
+    const pf = q.get("period_from"), pt = q.get("period_to"), part = q.get("participant");
+    const day = r => (r.published_at || "").slice(0, 10);
     const rows = ALL_ROWS.filter(r => (history ? r.reviewed : r.awaiting)
-      && (!cls || cls === "all" || r.classification === cls))
+      && (!cls || cls === "all" || r.classification === cls)
+      && (!qt || r.title.toLowerCase().includes(qt))
+      && (!qx || (r.snippet || "").toLowerCase().includes(qx))
+      && (!pf || day(r) >= pf) && (!pt || day(r) <= pt)
+      && (!part || r.verdict_model === "manual" && part === "expert.ivanova"))
       .map(r => Object.assign({}, r, {decisions: [],
         reviewed_at: r.record_id === 3 ? "2026-09-25T10:00:00+03:00" : (r.classified_at || r.collected_at)}));
     if (url.includes("sort=conf")) rows.sort((a, b) => b.verdict_confidence - a.verdict_confidence);
@@ -925,4 +947,394 @@ def test_phone_opens_record_at_the_card_not_at_page_top(browser):
     expect(page.locator(".lp-rd .lp-rd-title")).to_be_focused()
     top = page.locator(".lp-rd-head").bounding_box()["y"]
     assert top < 200
+    page.close()
+
+
+# ── Фильтры, поиск и порядок по публикации в очереди (add-queue-filters-search) ──
+
+def _queue_filters(page, panel_id):
+    """Панель фильтров очереди вкладки (role=search, «Фильтры очереди»)."""
+    return page.locator(f"#{panel_id}").get_by_role("search", name="Фильтры очереди")
+
+
+def _pick_participant(page, panel_id, text, choice):
+    """Поле «Участник ЦК»: ввод текста поиска (логин или ФИО) и выбор подсказки."""
+    field = _queue_filters(page, panel_id).get_by_label("Участник ЦК")
+    field.fill(text)
+    page.get_by_role("option", name=re.compile(choice)).click()
+    page.wait_for_timeout(250)
+    return field
+
+
+def test_queue_filters_panel_commits_text_on_enter_or_blur_and_resets(browser):
+    """«Панель в ожидающей очереди»: «Наименование», «Текст» и период есть, «Участника ЦК»
+    и сброса нет. «Применение текстового фильтра» — Enter даёт один запрос с q_title
+    (не на каждый символ); «Ввод без Enter» — одна фиксация по blur; «Сброс» очищает всё."""
+    page = _open(browser)
+    page.get_by_role("tab", name=re.compile("Очередь лазеек")).click()
+    panel = page.locator("#lp-panel-queue")
+    filters = _queue_filters(page, "lp-panel-queue")
+    for label in ("Наименование", "Текст", "Дата публикации — с", "Дата публикации — по"):
+        expect(filters.get_by_label(label)).to_be_visible()
+    expect(filters.get_by_label("Участник ЦК")).to_have_count(0)
+    expect(filters.get_by_role("button", name="Сбросить фильтры")).to_have_count(0)
+    expect(panel.locator(".lp-qi")).to_have_count(1)
+
+    before = len(_calls(page, r"/queue\?"))
+    title = filters.get_by_label("Наименование")
+    title.fill("кэшбэк")
+    title.press("Enter")
+    page.wait_for_timeout(250)
+    calls = _calls(page, r"/queue\?")
+    assert len(calls) == before + 1                                  # один запрос, не на каждый символ
+    assert "q_title=" in calls[-1]["url"] and "кэшбэк" in unquote(calls[-1]["url"])
+    expect(panel.locator(".lp-qi")).to_have_count(1)
+    expect(filters.get_by_role("button", name="Сбросить фильтры")).to_be_visible()
+    expect(filters.locator(".lp-fchip")).to_contain_text(["«кэшбэк»"])      # чип активного фильтра
+
+    title.fill("своими")                                             # без Enter — фиксация по blur
+    title.press("Tab")
+    page.wait_for_timeout(250)
+    calls = _calls(page, r"/queue\?")
+    assert len(calls) == before + 2 and "своими" in unquote(calls[-1]["url"])
+    expect(panel.locator(".lp-qi")).to_contain_text("Кэшбэк за переводы")
+
+    filters.get_by_role("button", name="Сбросить фильтры").click()
+    page.wait_for_timeout(250)
+    assert "q_title=" not in _calls(page, r"/queue\?")[-1]["url"]
+    expect(filters.get_by_role("button", name="Сбросить фильтры")).to_have_count(0)
+    expect(filters.get_by_label("Наименование")).to_have_value("")
+    expect(filters.locator(".lp-fchip")).to_have_count(0)
+    assert not page._lp_errors
+    page.close()
+
+
+def test_queue_filters_survive_history_and_participant_resets_in_awaiting(browser):
+    """«Переключение истории сохраняет фильтры»: период уходит и в историю; «Участник ЦК»
+    появляется только в read-only; «Участник сбрасывается в ожидающей очереди»: после
+    возврата participant из запроса исчезает, период остаётся."""
+    page = _open(browser)
+    page.get_by_role("tab", name=re.compile("Очередь лазеек")).click()
+    filters = _queue_filters(page, "lp-panel-queue")
+    filters.get_by_label("Дата публикации — с").fill("2026-09-01")
+    page.wait_for_timeout(250)
+    assert "period_from=2026-09-01" in _calls(page, r"/queue\?")[-1]["url"]
+
+    page.get_by_role("button", name="История проверенных записей").click()
+    page.wait_for_timeout(250)
+    history_url = _calls(page, r"/queue\?")[-1]["url"]
+    assert "history=true" in history_url and "period_from=2026-09-01" in history_url
+    assert "participant=" not in history_url
+    assert len(_calls(page, r"/queue/participants")) == 1
+    _pick_participant(page, "lp-panel-queue", "Иванова", "Иванова")        # поиск по ФИО
+    assert "participant=expert.ivanova" in _calls(page, r"/queue\?")[-1]["url"]
+    assert len(_calls(page, r"/queue/participants")) == 1          # список не перезапрашивается
+
+    page.get_by_role("button", name="Вернуться к текущей очереди").click()
+    page.wait_for_timeout(250)
+    back = _calls(page, r"/queue\?")[-1]["url"]
+    assert "history=false" in back and "period_from=2026-09-01" in back
+    assert "participant=" not in back
+    expect(filters.get_by_label("Участник ЦК")).to_have_count(0)
+
+    # Другой путь в ожидающий режим: участник выбран в «Отклонено ЦК» (read-only), а
+    # «Очередь лазеек» осталась в ожидающем режиме — при возврате на неё участник
+    # сбрасывается, чтобы «История» затем не подхватила устаревшее значение.
+    page.get_by_role("tab", name="Отклонено ЦК").click()
+    page.wait_for_timeout(250)
+    _pick_participant(page, "lp-panel-queue_rejected", "ivanova", "Иванова")   # поиск по логину
+    page.wait_for_timeout(250)
+    assert "participant=expert.ivanova" in _calls(page, r"/queue/rejected\?")[-1]["url"]
+    page.get_by_role("tab", name=re.compile("Очередь лазеек")).click()
+    page.wait_for_timeout(250)
+    back_awaiting = _calls(page, r"/queue\?")[-1]["url"]
+    assert "history=false" in back_awaiting and "participant=" not in back_awaiting
+    page.get_by_role("button", name="История проверенных записей").click()
+    page.wait_for_timeout(250)
+    assert "participant=" not in _calls(page, r"/queue\?")[-1]["url"]
+    expect(filters.get_by_label("Участник ЦК")).to_have_value("")
+    assert not page._lp_errors
+    page.close()
+
+
+def test_queue_participants_render_options_and_survive_endpoint_failure(browser):
+    """«Панель в истории»: варианты из /queue/participants, anonymous → «Без авторизации»;
+    при 404/500 список пуст, выбор «Все участники» остаётся, очередь работает."""
+    page = _open(browser)
+    page.get_by_role("tab", name=re.compile("Очередь лазеек")).click()
+    page.get_by_role("button", name="История проверенных записей").click()
+    field = _queue_filters(page, "lp-panel-queue").get_by_label("Участник ЦК")
+    field.click()
+    expect(page.get_by_role("option")).to_have_text(
+        ["Без авторизации", "Иванова И. И.expert.ivanova", "Петров П. П.expert.petrov"])
+    expect(field).to_have_attribute("aria-expanded", "true")
+    page.keyboard.press("Escape")                                    # Esc закрывает подсказки
+    expect(page.get_by_role("option")).to_have_count(0)
+    page.close()
+
+    for status in (404, 500):
+        page = _open(browser, participantsFail=status)
+        page.get_by_role("tab", name="Отклонено ЦК").click()
+        panel = page.locator("#lp-panel-queue_rejected")
+        expect(panel.locator(".lp-qi")).to_have_count(1)          # очередь работает
+        field = _queue_filters(page, "lp-panel-queue_rejected").get_by_label("Участник ЦК")
+        expect(field).to_have_value("")
+        field.click()
+        expect(page.get_by_role("listbox", name="Участники ЦК")).to_contain_text(
+            "Список участников недоступен")
+        assert len(_calls(page, r"/queue/participants")) == 1
+        assert not page._lp_errors
+        page.close()
+
+
+def test_queue_order_offers_publication_sorts_in_both_modes_and_survives_tabs(browser):
+    """«Прежние варианты на месте»: сегмент «Порядок» — прежние два варианта в обоих режимах;
+    «Новый порядок»: икона даты публикации перебирает pub_new → pub_old → порядок режима
+    и переживает заход в «Отклонено ЦК»; выбор в сегменте снимает её."""
+    page = _open(browser)
+    page.get_by_role("tab", name=re.compile("Очередь лазеек")).click()
+    panel = page.locator("#lp-panel-queue")
+    order = panel.get_by_role("group", name="Порядок")
+    expect(order.get_by_role("button")).to_have_text(["сначала старые", "по вероятности"])
+    date_icon = _queue_filters(page, "lp-panel-queue").get_by_role("button", name="Сортировать по дате публикации")
+    expect(date_icon).to_have_attribute("aria-pressed", "false")
+    date_icon.click()                                            # pub_new
+    page.wait_for_timeout(250)
+    assert "sort=pub_new" in _calls(page, r"/queue\?")[-1]["url"]
+
+    page.get_by_role("tab", name="Отклонено ЦК").click()
+    page.wait_for_timeout(250)
+    rejected_order = page.locator("#lp-panel-queue_rejected").get_by_role("group", name="Порядок")
+    expect(rejected_order.get_by_role("button")).to_have_text(["сначала новые", "сначала старые"])
+    page.get_by_role("tab", name=re.compile("Очередь лазеек")).click()
+    page.wait_for_timeout(250)
+    assert "sort=pub_new" in _calls(page, r"/queue\?")[-1]["url"]      # порядок пережил вкладку
+    page.get_by_role("button", name="История проверенных записей").click()
+    page.wait_for_timeout(250)
+    expect(panel.get_by_role("group", name="Порядок").get_by_role("button")).to_have_text(
+        ["сначала новые", "сначала старые"])
+    assert not page._lp_errors
+    page.close()
+
+
+def test_queue_empty_state_with_filters_offers_reset_and_restores_previous_text(browser):
+    """«Фильтр без совпадений»: «Ничего не найдено по заданным фильтрам» и кнопка
+    «Сбросить фильтры»; после сброса — прежнее «Нет отклонённых записей»; панель
+    фильтров над пустым состоянием остаётся (иначе фильтр не изменить)."""
+    page = _open(browser, rejectedEmpty=True)
+    page.get_by_role("tab", name="Отклонено ЦК").click()
+    panel = page.locator("#lp-panel-queue_rejected")
+    expect(panel.locator(".lp-state-t")).to_have_text("Нет отклонённых записей")
+    filters = _queue_filters(page, "lp-panel-queue_rejected")
+    expect(filters).to_be_visible()
+    filters.get_by_label("Текст").fill("несуществующее")
+    filters.get_by_label("Текст").press("Enter")
+    page.wait_for_timeout(250)
+    expect(panel.locator(".lp-state-t")).to_have_text("Ничего не найдено по заданным фильтрам")
+    assert "q_text=" in _calls(page, r"/queue/rejected\?")[-1]["url"]
+    reset = panel.locator(".lp-state-a").get_by_role("button", name="Сбросить фильтры")
+    expect(reset).to_be_visible()
+    reset.click()
+    page.wait_for_timeout(250)
+    expect(panel.locator(".lp-state-t")).to_have_text("Нет отклонённых записей")
+    assert "q_text=" not in _calls(page, r"/queue/rejected\?")[-1]["url"]
+    assert not page._lp_errors
+    page.close()
+
+
+def test_queue_filter_change_ignores_late_answer_of_previous_filter(browser):
+    """«Поздний ответ»: после смены фильтра ответ прежней выборки пришёл позже —
+    на экране остаётся результат нового запроса (пустая выборка под «подмена»),
+    а не записи прежнего («кэшбэк»)."""
+    page = _open(browser, slowQueue=True)
+    page.get_by_role("tab", name=re.compile("Очередь лазеек")).click()
+    panel = page.locator("#lp-panel-queue")
+    expect(panel.locator(".lp-qi")).to_have_count(1)
+    filters = _queue_filters(page, "lp-panel-queue")
+    title = filters.get_by_label("Наименование")
+    title.fill("кэшбэк")
+    title.press("Enter")                                   # ответ №1 — с записью
+    title.fill("подмена")                                  # в «Очереди лазеек» пусто
+    title.press("Enter")                                   # ответ №2 — пустой
+    page.wait_for_timeout(900)                             # оба медленных ответа пришли
+    expect(panel.locator(".lp-state-t")).to_have_text("Ничего не найдено по заданным фильтрам")
+    expect(panel).not_to_contain_text("Кэшбэк за переводы")
+    assert not page._lp_errors
+    page.close()
+
+
+def test_queue_filter_panel_and_order_segment_fit_their_containers(browser):
+    """Ширина 1440 / 1180 / 390: панель фильтров, заголовок списка и корень не выходят за
+    контейнер (scrollWidth ≤ clientWidth); «Порядок» — select, все четыре варианта
+    доступны без обрезания (design.md: при переполнении сегмента — select)."""
+    for width in (1440, 1180, 390):
+        page = _open(browser, width=width)
+        page.get_by_role("tab", name=re.compile("Очередь лазеек")).click()
+        expect(page.locator("#lp-panel-queue .lp-qi")).to_have_count(1)
+        page.get_by_role("button", name="История проверенных записей").click()
+        expect(page.locator("#lp-panel-queue .lp-qi")).to_have_count(1)      # список, не скелет
+        toggle = page.locator("#lp-panel-queue .lp-fbtn")                    # ≤672: фильтры за кнопкой
+        if toggle.is_visible():
+            toggle.click()
+        expect(page.locator("#lp-panel-queue").get_by_label("Участник ЦК")).to_be_visible()
+        order = page.locator("#lp-panel-queue").get_by_role("group", name="Порядок")
+        expect(order.get_by_role("button")).to_have_count(2)
+        metrics = page.evaluate("""() => {
+          const q = s => document.querySelector("#lp-panel-queue " + s);
+          const over = el => el ? el.scrollWidth - el.clientWidth : null;
+          const seg = q(".lp-seg"), head = q(".lp-qhead");
+          const root = document.getElementById("loophole-root");
+          const icon = q(".lp-qsortdate");
+          return {panel: over(q(".lp-qfilter")), head: over(head), root: over(root),
+            segW: seg.getBoundingClientRect().width, headW: head.clientWidth,
+            iconW: icon ? icon.getBoundingClientRect().width : null};
+        }""")
+        assert metrics["panel"] <= 0 and metrics["head"] <= 0, (width, metrics)
+        assert metrics["root"] <= 0, (width, metrics)
+        assert metrics["segW"] <= metrics["headW"] + 1, (width, metrics)
+        assert metrics["iconW"] and metrics["iconW"] <= 120, (width, metrics)
+        assert not page._lp_errors
+        page.close()
+
+
+def test_queue_filter_chip_drops_one_filter_and_slash_focuses_title(browser):
+    """Чип активного фильтра убирает только его (остальные остаются); «/» в очереди
+    фокусирует «Наименование» — как поиск общей базы (DESIGN.md §7)."""
+    page = _open(browser)
+    page.get_by_role("tab", name=re.compile("Очередь лазеек")).click()
+    filters = _queue_filters(page, "lp-panel-queue")
+    filters.get_by_label("Наименование").fill("кэшбэк")
+    filters.get_by_label("Наименование").press("Enter")
+    filters.get_by_label("Дата публикации — с").fill("2026-09-01")
+    page.wait_for_timeout(250)
+    expect(filters.locator(".lp-fchip")).to_have_count(2)
+    filters.get_by_role("button", name="Убрать фильтр «кэшбэк»").click()
+    page.wait_for_timeout(250)
+    last = _calls(page, r"/queue\?")[-1]["url"]
+    assert "q_title=" not in last and "period_from=2026-09-01" in last
+    expect(filters.locator(".lp-fchip")).to_have_count(1)
+    expect(filters.get_by_label("Наименование")).to_have_value("")
+    page.keyboard.press("/")
+    expect(filters.get_by_label("Наименование")).to_be_focused()
+    assert not page._lp_errors
+    page.close()
+
+
+def test_queue_filters_hide_behind_button_on_phone_while_chips_stay_visible(browser):
+    """≤672 (DESIGN.md §5): строка контролов уходит за кнопку «Фильтры · N», поиск остаётся,
+    чипы и сброс видны без раскрытия; кнопка раскрывает строку."""
+    page = _open(browser, width=390)
+    page.get_by_role("tab", name=re.compile("Очередь лазеек")).click()
+    filters = _queue_filters(page, "lp-panel-queue")
+    title = filters.get_by_label("Наименование")
+    expect(title).to_be_visible()
+    expect(filters.get_by_label("Дата публикации — с")).to_be_hidden()
+    button = filters.get_by_role("button", name=re.compile("^Фильтры"))
+    expect(button).to_be_visible()
+    title.fill("кэшбэк")
+    title.press("Enter")
+    page.wait_for_timeout(250)
+    expect(button).to_contain_text("Фильтры · 1")
+    expect(filters.locator(".lp-fchip")).to_be_visible()           # чипы видны без раскрытия
+    expect(filters.get_by_role("button", name="Сбросить фильтры")).to_be_visible()
+    button.click()
+    expect(filters.get_by_label("Дата публикации — с")).to_be_visible()
+    assert not page._lp_errors
+    page.close()
+
+
+def test_queue_long_participant_name_does_not_overflow_on_phone(browser):
+    """Длинный идентификатор участника: select.lp-dd и чип не раздвигают страницу на 390
+    (текст чипа усекается), documentElement без горизонтальной прокрутки."""
+    long_id = "expert." + "verylongsurname" * 6
+    page = _open(browser, width=390, participants=[{"user_id": long_id}])
+    page.get_by_role("tab", name="Отклонено ЦК").click()
+    page.locator("#lp-panel-queue_rejected .lp-qi").first.wait_for()
+    page.locator("#lp-panel-queue_rejected .lp-fbtn").click()
+    filters = _queue_filters(page, "lp-panel-queue_rejected")
+    filters.get_by_label("Участник ЦК").click()                # открыть подсказки
+    page.get_by_role("option", name=long_id).click()
+    page.wait_for_timeout(250)
+    page.wait_for_timeout(250)
+    assert page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth") == 0
+    panel = page.locator("#lp-panel-queue_rejected .lp-qfilter")
+    assert panel.evaluate("el => el.scrollWidth - el.clientWidth") <= 0
+    expect(filters.locator(".lp-fchip")).to_contain_text(long_id)
+    assert not page._lp_errors
+    page.close()
+
+
+def test_queue_date_sort_icon_cycles_and_order_segment_clears_it(browser):
+    """Икона даты публикации: выкл → pub_new → pub_old → порядок режима (ожидающая — old,
+    история — new); состояние видно в aria-pressed и title; при активной иконе в сегменте
+    «Порядок» ни один вариант не нажат; выбор в сегменте снимает икону."""
+    page = _open(browser)
+    page.get_by_role("tab", name=re.compile("Очередь лазеек")).click()
+    page.locator("#lp-panel-queue .lp-qi").first.wait_for()
+    # Ищем по классу: доступное имя иконы меняется вместе с состоянием.
+    icon = page.locator("#lp-panel-queue .lp-qsortdate")
+    seg = page.locator("#lp-panel-queue").get_by_role("group", name="Порядок")
+    expect(icon).to_have_attribute("aria-pressed", "false")
+    expect(icon).to_have_attribute("aria-label", "Сортировать по дате публикации")
+    icon.click()
+    page.wait_for_timeout(250)
+    assert "sort=pub_new" in _calls(page, r"/queue\?")[-1]["url"]
+    expect(icon).to_have_attribute("aria-pressed", "true")
+    expect(icon).to_have_attribute("title", "По дате публикации: сначала свежие")
+    expect(icon).to_have_attribute("aria-label", "По дате публикации: сначала свежие")
+    expect(seg.locator(".lp-seg-on")).to_have_count(0)               # «Порядок» ничего не выбран
+    expect(icon.locator("svg")).to_have_count(2)                     # часы + стрелка направления
+    icon.click()
+    page.wait_for_timeout(250)
+    assert "sort=pub_old" in _calls(page, r"/queue\?")[-1]["url"]
+    expect(icon).to_have_attribute("title", "По дате публикации: сначала старые")
+    icon.click()
+    page.wait_for_timeout(250)
+    assert "sort=old" in _calls(page, r"/queue\?")[-1]["url"]         # порядок режима ожидающей
+    expect(icon).to_have_attribute("aria-pressed", "false")
+    expect(icon).to_have_attribute("aria-label", "Сортировать по дате публикации")
+    icon.click()
+    page.wait_for_timeout(250)
+    seg.get_by_role("button", name="по вероятности").click()
+    page.wait_for_timeout(250)
+    assert "sort=conf" in _calls(page, r"/queue\?")[-1]["url"]
+    expect(icon).to_have_attribute("aria-pressed", "false")           # сегмент снял икону
+    page.get_by_role("button", name="История проверенных записей").click()
+    page.locator("#lp-panel-queue .lp-qi").first.wait_for()
+    for _ in range(3):
+        icon.click()
+        page.wait_for_timeout(250)
+    assert "sort=new" in _calls(page, r"/queue\?")[-1]["url"]        # третий шаг в истории — «сначала новые»
+    assert not page._lp_errors
+    page.close()
+
+
+def test_queue_text_filter_is_live_from_three_characters(browser):
+    """«Живой поиск по тексту»: два символа — запроса нет; три — очередь перезагружается
+    с q_text через ~350 мс без Enter (DESIGN.md §7); возврат к двум символам снимает фильтр;
+    чип появляется вместе с фильтром."""
+    page = _open(browser)
+    page.get_by_role("tab", name=re.compile("Очередь схем")).click()
+    panel = page.locator("#lp-panel-queue_schemes")
+    expect(panel.locator(".lp-qi")).to_have_count(1)
+    filters = _queue_filters(page, "lp-panel-queue_schemes")
+    field = filters.get_by_label("Текст")
+    before = len(_calls(page, r"/queue\?"))
+    field.type("qr", delay=40)                                    # два символа — без фильтра
+    page.wait_for_timeout(700)
+    assert len(_calls(page, r"/queue\?")) == before
+    field.type("-", delay=40)                                     # третий символ
+    page.wait_for_timeout(700)
+    live = _calls(page, r"/queue\?")[-1]["url"]
+    assert "q_text=qr-" in unquote(live) and len(_calls(page, r"/queue\?")) == before + 1
+    expect(filters.locator(".lp-fchip")).to_contain_text(["«qr-»"])
+    field.type("x", delay=40)                                     # нет совпадений — пусто под фильтром
+    expect(panel.locator(".lp-state-t")).to_have_text("Ничего не найдено по заданным фильтрам")
+    field.press("Backspace")                                      # снова «qr-»
+    expect(panel.locator(".lp-qi")).to_have_count(1)
+    field.press("Backspace")                                      # «qr» — фильтр снят
+    page.wait_for_timeout(700)
+    assert "q_text=" not in _calls(page, r"/queue\?")[-1]["url"]
+    expect(filters.locator(".lp-fchip")).to_have_count(0)
+    assert not page._lp_errors
     page.close()

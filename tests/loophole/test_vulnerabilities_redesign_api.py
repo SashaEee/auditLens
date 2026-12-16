@@ -252,6 +252,16 @@ def test_queue_shows_model_verdict_in_server_order_with_total(client, session):
     all_history = client.get(f"{API}/queue", headers=access._HEADERS,
                              params={"history": "true", "sort": "new"}).json()
     assert {r["record_id"] for r in all_history["records"]} == {solved, solved_fraud}
+    # Порядок по дате публикации (add-queue-filters-search): pub_new/pub_old —
+    # COALESCE(published_at, collected_at); у записей теста published_at пуст, поэтому
+    # порядок следует дате сбора (old — 01.09, fresh — 20.09); в истории тот же ключ.
+    pub_new = client.get(f"{API}/queue", headers=access._HEADERS, params={"sort": "pub_new"}).json()
+    assert [r["record_id"] for r in pub_new["records"]] == [fresh, old]
+    pub_old = client.get(f"{API}/queue", headers=access._HEADERS, params={"sort": "pub_old"}).json()
+    assert [r["record_id"] for r in pub_old["records"]] == [old, fresh]
+    history_pub = client.get(f"{API}/queue", headers=access._HEADERS,
+                             params={"history": "true", "sort": "pub_new"}).json()
+    assert {r["record_id"] for r in history_pub["records"]} == {solved, solved_fraud}
 
     bad = client.get(f"{API}/queue", headers=access._HEADERS, params={"sort": "random"})
     assert bad.status_code == 422
@@ -338,6 +348,10 @@ def test_rejected_queue_endpoint_requires_expert_and_mirrors_repository(client, 
     assert data["count"] == data["total"] == 1
     assert data["records"][0]["verdict_model"] == "manual"
     assert all("raw_text" not in r for r in data["records"])
+    # Новый порядок по дате публикации принимается отклонённой очередью.
+    by_publication = client.get(f"{API}/queue/rejected", headers=access._HEADERS,
+                                params={"sort": "pub_new"})
+    assert by_publication.status_code == 200 and by_publication.json()["total"] == 1
     bad = client.get(f"{API}/queue/rejected", headers=access._HEADERS,
                      params={"sort": "random"})
     assert bad.status_code == 422
