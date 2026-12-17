@@ -273,8 +273,8 @@ def browser() -> Browser:
         instance.close()
 
 
-def _open(browser, *, width=1280, clock=False, wait_list=True, **cfg):
-    page = browser.new_page(viewport={"width": width, "height": 900},
+def _open(browser, *, width=1280, height=900, clock=False, wait_list=True, **cfg):
+    page = browser.new_page(viewport={"width": width, "height": height},
                             timezone_id="Europe/Moscow", locale="ru-RU")
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))
@@ -1075,6 +1075,164 @@ def test_queue_decision_applies_to_exact_copies(browser):
     body = _calls(page, r"/records/verdict$", "POST")[-1]["body"]
     assert sorted(body["record_ids"]) == [1, 6] and body["source"] == "queue"
     page.close()
+
+
+# ── Панель решения: «шторка» на малых экранах ────────────────────────────────
+
+def _open_queue_card(browser, width, height, **cfg):
+    """Очередь с открытой карточкой на фрейме заданного размера: состояние панели решения
+    вычисляется при монтировании, поэтому размер задаётся до загрузки страницы."""
+    page = _open(browser, width=width, height=height, **cfg)
+    page.get_by_role("tab", name="Очередь лазеек").click()
+    page.locator(".lp-qi").first.wait_for()
+    if not page.locator(".lp-qcard").is_visible():
+        page.locator(".lp-qi").first.click()
+    expect(page.locator(".lp-qcard .lp-dec")).to_be_visible()
+    return page
+
+
+_PANEL_METRICS = """() => {
+  const panel = document.querySelector('.lp-qcard .lp-dec');
+  const h = el => Math.round(el.getBoundingClientRect().height);
+  const opts = [...panel.querySelectorAll('.lp-dopt')];
+  return {height: h(panel), optHeights: opts.map(h), comHeight: h(panel.querySelector('.lp-dcom')),
+    optOver: opts.map(o => o.scrollWidth - o.clientWidth),
+    over: document.documentElement.scrollWidth - document.documentElement.clientWidth};
+}"""
+
+
+def test_decision_panel_starts_collapsed_on_small_frames(browser):
+    """Десктоп: панель решения раскрыта, как раньше, и сворачивается кнопкой. Фрейм шириной
+    ≤ 916 или высотой ≤ 640: панель сразу свёрнута в полосу не выше 64 px — текст записи
+    виден; «Развернуть» показывает форму целиком, «Свернуть» прячет её снова."""
+    page = _open_queue_card(browser, 1280, 900)
+    panel = page.locator(".lp-qcard .lp-dec")
+    comment = page.get_by_label("Комментарий участника ЦК")
+    expect(panel.get_by_role("button", name="Свернуть")).to_have_attribute("aria-expanded", "true")
+    expect(comment).to_be_visible()
+    panel.get_by_role("button", name="Свернуть").click()
+    expect(comment).to_be_hidden()
+    expect(panel.get_by_role("radiogroup", name="Решение")).to_be_hidden()
+    assert panel.bounding_box()["height"] <= 64
+    panel.get_by_role("button", name="Развернуть").click()
+    expect(comment).to_be_visible()
+    page.close()
+    for width, height in ((1208, 600), (948, 620), (861, 550), (390, 600), (320, 560)):
+        page = _open_queue_card(browser, width, height)
+        panel = page.locator(".lp-qcard .lp-dec")
+        expect(panel.get_by_role("button", name="Развернуть")).to_have_attribute(
+            "aria-expanded", "false")
+        expect(page.get_by_label("Комментарий участника ЦК")).to_be_hidden()
+        expect(panel).to_contain_text("Решение не выбрано")
+        assert panel.bounding_box()["height"] <= 64, (width, height)
+        panel.get_by_role("button", name="Развернуть").click()
+        expect(page.get_by_label("Комментарий участника ЦК")).to_be_visible()
+        collapse = panel.get_by_role("button", name="Свернуть")
+        expect(collapse).to_have_attribute("aria-expanded", "true")
+        expect(collapse).to_be_in_viewport()          # раскрытая панель видна целиком
+        # ...и её полоса не спрятана под липкой шапкой карточки (без прокрутки перед кликом).
+        geometry = page.evaluate("""() => {
+          const head = document.querySelector('.lp-qcard .lp-rd-head').getBoundingClientRect();
+          const toggle = document.querySelector('.lp-dec-toggle').getBoundingClientRect();
+          return {headBottom: head.bottom, toggleTop: toggle.top, vh: innerHeight};
+        }""")
+        assert geometry["toggleTop"] >= geometry["headBottom"], (width, height, geometry)
+        assert geometry["toggleTop"] + 28 <= geometry["vh"], (width, height, geometry)
+        collapse.click()
+        expect(page.get_by_label("Комментарий участника ЦК")).to_be_hidden()
+        assert not page._lp_errors
+        page.close()
+
+
+def test_decision_panel_follows_frame_size_until_the_expert_toggles(browser):
+    """Пока эксперт не трогал кнопку, панель следует за размером экрана (поворот телефона,
+    изменение окна); после ручного сворачивания или раскрытия держится его выбор."""
+    page = _open_queue_card(browser, 1280, 900)
+    toggle = page.locator(".lp-qcard .lp-dec-toggle")
+    expect(toggle).to_have_attribute("aria-expanded", "true")
+    page.set_viewport_size({"width": 390, "height": 600})
+    expect(toggle).to_have_attribute("aria-expanded", "false")
+    page.set_viewport_size({"width": 1280, "height": 900})
+    expect(toggle).to_have_attribute("aria-expanded", "true")
+    toggle.click()
+    expect(toggle).to_have_attribute("aria-expanded", "false")
+    page.set_viewport_size({"width": 390, "height": 600})
+    page.set_viewport_size({"width": 1280, "height": 900})
+    expect(toggle).to_have_attribute("aria-expanded", "false")
+    page.close()
+
+
+def test_shortcuts_expand_collapsed_decision_panel_and_save_ready_draft(browser):
+    """Клавиша 1/2/3 на свёрнутой панели выбирает решение, раскрывает её и ставит фокус
+    в комментарий; ⌘/Ctrl+Enter по неполному черновику раскрывает панель без запроса,
+    по готовому — сохраняет решение, не требуя раскрытия."""
+    page = _open_queue_card(browser, 390, 600, clock=True)
+    panel = page.locator(".lp-qcard .lp-dec")
+    comment = page.get_by_label("Комментарий участника ЦК")
+    page.keyboard.press("3")
+    expect(comment).to_be_focused()
+    expect(page.get_by_role("radio", name=re.compile("Не подтверждено"))).to_have_attribute(
+        "aria-checked", "true")
+    panel.get_by_role("button", name="Свернуть").click()
+    expect(panel).to_contain_text("Не подтверждено · нужен комментарий")
+    page.keyboard.press("Control+Enter")
+    expect(comment).to_be_focused()
+    expect(panel.get_by_role("button", name="Свернуть")).to_have_attribute("aria-expanded", "true")
+    assert not _calls(page, r"/records/verdict$", "POST")
+    comment.fill("Новость без описания приёма")
+    panel.get_by_role("button", name="Свернуть").click()
+    expect(panel).to_contain_text("Не подтверждено · готово к сохранению")
+    page.keyboard.press("Control+Enter")
+    expect(page.locator(".lp-qi")).to_have_count(0)
+    page.clock.run_for(10_500)
+    page.wait_for_timeout(200)
+    sent = _calls(page, r"/records/verdict$", "POST")
+    assert len(sent) == 1
+    assert sent[0]["body"]["classification"] == "not_confirmed"
+    assert sent[0]["body"]["comment"] == "Новость без описания приёма"
+    page.close()
+
+
+def test_collapsed_decision_panel_keeps_draft_across_records(browser):
+    """Свёрнутая панель показывает сводку черновика; решение и комментарий записи
+    сохраняются при переходе по очереди (J/K) и обратно, панель остаётся свёрнутой."""
+    page = _open_queue_card(browser, 861, 550, rich=True)
+    panel = page.locator(".lp-qcard .lp-dec")
+    title = page.locator(".lp-qcard .lp-rd-title")
+    page.keyboard.press("2")
+    comment = page.get_by_label("Комментарий участника ЦК")
+    expect(comment).to_be_focused()
+    comment.fill("Схема обмана")
+    panel.get_by_role("button", name="Свернуть").click()
+    first = title.inner_text()
+    expect(panel).to_contain_text("Мошенническая схема · готово к сохранению")
+    page.keyboard.press("j")
+    expect(title).not_to_have_text(first)
+    expect(panel).to_contain_text("Решение не выбрано")
+    page.keyboard.press("k")
+    expect(title).to_have_text(first)
+    expect(panel).to_contain_text("Мошенническая схема · готово к сохранению")
+    panel.get_by_role("button", name="Развернуть").click()
+    expect(comment).to_have_value("Схема обмана")
+    expect(page.get_by_role("radio", name=re.compile("Мошенническая схема"))).to_have_attribute(
+        "aria-checked", "true")
+    page.close()
+
+
+def test_decision_panel_is_compact_on_small_frames(browser):
+    """Раскрытая панель на малом фрейме пропорционально меньше: кнопки решения до 40 px
+    (на телефоне в две колонки, до 352 px — в одну), комментарий в две строки; панель
+    занимает меньше половины высоты 861×550 и 390×600, горизонтальной прокрутки нет."""
+    for width, height, limit in ((1208, 580, 232), (861, 550, 264), (390, 600, 288),
+                                 (360, 440, 306), (320, 560, 330)):
+        page = _open_queue_card(browser, width, height)
+        page.locator(".lp-qcard .lp-dec-toggle").click()
+        expect(page.get_by_label("Комментарий участника ЦК")).to_be_visible()
+        m = page.evaluate(_PANEL_METRICS)
+        assert m["height"] <= limit, (width, height, m)
+        assert max(m["optHeights"]) <= 56 and m["comHeight"] <= 56, (width, height, m)
+        assert max(m["optOver"]) <= 0 and m["over"] <= 0, (width, height, m)
+        page.close()
 
 
 def test_new_research_reuses_the_empty_one(browser):

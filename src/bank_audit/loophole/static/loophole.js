@@ -1,4 +1,4 @@
-/* Собрано из loophole.jsx (sha256 346479cbbe2a20d018d699fb572b87d16c94adc7da1e3833f661aed7f3e66260). Не править вручную: node scripts/build_loophole_js.mjs */
+/* Собрано из loophole.jsx (sha256 2d076a4089c0365f83fa1582160629d136549287622c9aeef6a43cc006e41774). Не править вручную: node scripts/build_loophole_js.mjs */
 /* loophole.jsx — вкладка «Уязвимости» в системе AuditLens: база (сводка, фильтры,
    список и карточка записи, Excel, аудит-дела), исследование агента одной
    колонкой, очередь решений ЦК КС и панель «Доступ». Права решает сервер. */
@@ -21,6 +21,10 @@ const QUEUE_FILTERS_EMPTY = Object.freeze({
 // Размер страницы общей базы (дублирует верхнюю границу limit на бэкенде).
 const PAGE_SIZE = 50;
 const QUEUE_PAGE_SIZE = 30; // страница очередей ЦК КС = repo.QUEUE_PAGE_SIZE
+// Малый экран для панели решения: узкий (≤ 916 px — варианты решения друг под другом) или низкий
+// (≤ 640 px) фрейм. На нём раскрытая «шторка» занимает больше половины высоты, поэтому панель
+// по умолчанию свёрнута в полосу. Порог ширины совпадает с media-запросом .lp-dec в loophole.css.
+const DEC_COMPACT_QUERY = "(max-width: 916px), (max-height: 640px)";
 
 // Названия банков вместо кодов bank_slug — только отображение: фильтры и API
 // по-прежнему работают с кодом. Неизвестный код показывается как есть.
@@ -2552,6 +2556,13 @@ function LoopholeApp() {
   const [qSort, setQSort] = useState("old");
   const [qOpen, setQOpen] = useState(false);
   const [drafts, setDrafts] = useState({}); // record_id → {cls, comment}
+  // Панель решения — «шторка»: на малом экране по умолчанию свёрнута (текст записи виден),
+  // на большом раскрыта. Пока эксперт не трогал кнопку, состояние следует за размером экрана;
+  // после «Свернуть» / «Развернуть» держится его выбор — до перезагрузки страницы.
+  const [decSmall, setDecSmall] = useState(() => window.matchMedia(DEC_COMPACT_QUERY).matches);
+  const [decChoice, setDecChoice] = useState(null); // null — по экрану; иначе выбор эксперта
+  const decCollapsed = decChoice === null ? decSmall : decChoice;
+  const decExpandRef = useRef(null); // панель раскрыта только что: {focus} — куда ставить фокус
   const [reviewedCount, setReviewedCount] = useState(0);
   const [hiddenQueueIds, setHiddenQueueIds] = useState(new Set());
   const pendingRef = useRef(null); // отложенное решение ЦК КС
@@ -2564,6 +2575,13 @@ function LoopholeApp() {
   const searchRef = useRef(null);
   const commentRef = useRef(null);
   const readerRef = useRef(null);
+  // Поворот телефона или изменение окна: пока панель не свернули вручную, она следует за экраном.
+  useEffect(() => {
+    const mq = window.matchMedia(DEC_COMPACT_QUERY);
+    const onChange = e => setDecSmall(e.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
   const hasContext = id => !!(authz && authz.contexts && authz.contexts.some(c => c.id === id));
   const canQueue = hasContext("queue");
   const canAdmin = hasContext("admin");
@@ -2949,7 +2967,13 @@ function LoopholeApp() {
     const d = draftOf(rec.record_id);
     const comment = (d.comment || "").trim();
     if (!d.cls || !comment) {
-      if (commentRef.current) commentRef.current.focus();
+      // Свёрнутая панель сначала раскрывается: скрытое поле комментария фокус не получит.
+      if (decCollapsed) {
+        decExpandRef.current = {
+          focus: true
+        };
+        setDecChoice(false);
+      } else if (commentRef.current) commentRef.current.focus();
       return;
     }
     commitPending();
@@ -3066,6 +3090,34 @@ function LoopholeApp() {
   };
   useFocusLayer(accessOpen, accessSheetRef, () => setAccessOpen(false));
 
+  // Панель только что раскрыли (кнопкой, клавишей 1/2/3, «Решить в очереди» или ⌘Enter по
+  // неполному черновику): тело рисуется после смены состояния, поэтому следующим эффектом
+  // панель показывается целиком — в раскладке «список + карточка» на низком фрейме её низ
+  // оказывается за краем окна — и при необходимости фокус уходит в комментарий.
+  const decRecordId = qSel ? qSel.record_id : null;
+  useEffect(() => {
+    const expand = decExpandRef.current;
+    if (decCollapsed || !expand) return;
+    decExpandRef.current = null;
+    const body = document.getElementById("lp-dec-body");
+    const panel = body && body.parentElement;
+    const head = panel && panel.parentElement.querySelector(".lp-rd-head"); // сосед панели
+    if (panel && head) {
+      // Раскрытая панель липнет к низу окна, но в раскладке «список + карточка» её может
+      // зажать верх карточки — тогда полоса с кнопкой «Свернуть» уходит под липкую шапку.
+      // Прокручиваем документ так, чтобы шапка оказалась выше полосы (панель при этом
+      // остаётся прижатой к низу).
+      const headBottom = head.getBoundingClientRect().bottom + 8;
+      const need = headBottom - (window.innerHeight - panel.offsetHeight);
+      if (panel.getBoundingClientRect().top < headBottom && need > 0) {
+        window.scrollBy({
+          top: Math.ceil(need)
+        });
+      }
+    }
+    if (expand.focus && commentRef.current) commentRef.current.focus();
+  }, [decCollapsed, decRecordId]);
+
   // ── Клавиши: J/K — по списку, / — поиск, 1/2/3 и ⌘Enter — решение ────────
   useEffect(() => {
     const onKey = e => {
@@ -3118,6 +3170,15 @@ function LoopholeApp() {
           setDraft(qSel.record_id, {
             cls: ["vulnerability", "fraud_scheme", "not_confirmed"][Number(e.key) - 1]
           });
+          // Выбор на свёрнутой панели раскрывает её: следующий шаг — комментарий. Фокус
+          // ставится в том же нажатии — символ клавиши не должен попасть в поле.
+          if (decCollapsed) {
+            e.preventDefault();
+            decExpandRef.current = {
+              focus: true
+            };
+            setDecChoice(false);
+          }
         }
       }
     };
@@ -3620,6 +3681,10 @@ function LoopholeApp() {
         openContext(kind === "fraud_scheme" ? "queue_schemes" : "queue");
         setQueueSelectedId(r.record_id);
         setQOpen(true);
+        decExpandRef.current = {
+          focus: false
+        };
+        setDecChoice(false);
       }
     }, "\u0420\u0435\u0448\u0438\u0442\u044C \u0432 \u043E\u0447\u0435\u0440\u0435\u0434\u0438", /*#__PURE__*/React.createElement(Icon, {
       name: "right",
@@ -4020,11 +4085,33 @@ function LoopholeApp() {
     const ok = !!(d.cls && (d.comment || "").trim());
     const modelKind = recordKind(r);
     const options = [["vulnerability", "Уязвимость", "1"], ["fraud_scheme", "Мошенническая схема", "2"], ["not_confirmed", "Не подтверждено", "3"]];
+    // Сводка черновика — в полосе панели: остаётся видимой, когда форма свёрнута.
+    const summary = !d.cls ? "Решение не выбрано" : ok ? `${KIND_LABELS[d.cls][0]} · готово к сохранению` : `${KIND_LABELS[d.cls][0]} · нужен комментарий`;
     return /*#__PURE__*/React.createElement("div", {
-      className: "lp-dec"
+      className: "lp-dec" + (decCollapsed ? " lp-dec-closed" : "")
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "lp-dec-bar"
     }, /*#__PURE__*/React.createElement("div", {
       className: "lp-dec-t"
-    }, "\u0420\u0435\u0448\u0435\u043D\u0438\u0435 \u044D\u043A\u0441\u043F\u0435\u0440\u0442\u0430", /*#__PURE__*/React.createElement("span", null, "\u043E\u0434\u043D\u043E \u043D\u0430 \u0437\u0430\u043F\u0438\u0441\u044C, \u043F\u043E\u043F\u0430\u0434\u0451\u0442 \u0432 \u0438\u0441\u0442\u043E\u0440\u0438\u044E")), /*#__PURE__*/React.createElement("div", {
+    }, "\u0420\u0435\u0448\u0435\u043D\u0438\u0435 \u044D\u043A\u0441\u043F\u0435\u0440\u0442\u0430", /*#__PURE__*/React.createElement("span", null, decCollapsed ? summary : "одно на запись, попадёт в историю")), /*#__PURE__*/React.createElement("button", {
+      type: "button",
+      className: "lp-btn lp-btn-sm lp-dec-toggle",
+      "aria-expanded": !decCollapsed,
+      "aria-controls": "lp-dec-body",
+      onClick: () => {
+        if (decCollapsed) decExpandRef.current = {
+          focus: false
+        };
+        setDecChoice(!decCollapsed);
+      }
+    }, /*#__PURE__*/React.createElement(Icon, {
+      name: decCollapsed ? "down" : "up",
+      size: 14
+    }), decCollapsed ? "Развернуть" : "Свернуть")), /*#__PURE__*/React.createElement("div", {
+      className: "lp-dec-body",
+      id: "lp-dec-body",
+      hidden: decCollapsed
+    }, /*#__PURE__*/React.createElement("div", {
       className: "lp-dopts",
       role: "radiogroup",
       "aria-label": "\u0420\u0435\u0448\u0435\u043D\u0438\u0435"
@@ -4094,7 +4181,7 @@ function LoopholeApp() {
       className: "lp-kbd"
     }, "\u2318"), /*#__PURE__*/React.createElement("span", {
       className: "lp-kbd"
-    }, "Enter"), "\u0441\u043E\u0445\u0440\u0430\u043D\u0438\u0442\u044C")));
+    }, "Enter"), "\u0441\u043E\u0445\u0440\u0430\u043D\u0438\u0442\u044C"))));
   };
 
   // ── Панель фильтров очереди: наименование, текст, период публикации, участник ЦК ──

@@ -549,7 +549,13 @@ mark.lp-hl { background: var(--qhl); color: inherit; border-radius: 2px; padding
   -webkit-backdrop-filter: var(--mat-chrome); backdrop-filter: var(--mat-chrome);
   border-radius: 0 0 var(--r-lg) var(--r-lg);
 }
-.lp-dec-t { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; font-size: 13px; font-weight: 600; }
+/* Полоса панели видна всегда: заголовок, сводка черновика и кнопка «Свернуть» / «Развернуть». */
+.lp-dec-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; }
+.lp-dec-t { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; min-width: 0; font-size: 13px; font-weight: 600; }
+.lp-dec-toggle { flex: none; }
+.lp-dec-body { margin-top: 10px; }
+/* Свёрнутая панель — короткая полоса внизу карточки: текст записи остаётся открытым. */
+.lp-dec.lp-dec-closed { padding-top: 10px; padding-bottom: 10px; }
 .lp-dec-t span { font-weight: 400; font-size: 12px; color: var(--ink-3); }
 .lp-dopts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .lp-dopt {
@@ -813,9 +819,14 @@ mark.lp-hl { background: var(--qhl); color: inherit; border-radius: 2px; padding
 
 /* ── Ширина iframe. Пороги макета заданы по ширине контента; здесь они
    пересчитаны на ширину окна с учётом полей страницы. ────────────────────── */
-@media (max-width: 1100px) {
-  .lp-dopt { padding: 7px 10px; gap: 8px; }
-  .lp-dopt .lp-kbd { display: none; }
+/* Панель решения компактнее в узком (≤ 1100) и в низком (≤ 760) фрейме — ноутбук с
+   масштабированием, телефон на боку: кнопки 40 px, комментарий в две строки, подсказки клавиш скрыты. */
+@media (max-width: 1100px), (max-height: 760px) {
+  .lp-dopt { min-height: 40px; padding: 6px 10px; gap: 8px; }
+  .lp-dopt .lp-kbd, .lp-kh { display: none; }
+  .lp-dec { padding: 12px 20px 14px; }
+  .lp-dec.lp-dec-closed { padding-top: 9px; padding-bottom: 9px; }
+  .lp-dcom { height: 54px; min-height: 44px; padding: 6px 10px; }
 }
 @media (max-width: 916px) {
   .lp-split { grid-template-columns: minmax(0, 1fr); }
@@ -831,8 +842,15 @@ mark.lp-hl { background: var(--qhl); color: inherit; border-radius: 2px; padding
   .lp-qsplit:not(.lp-qsplit-open) .lp-qcard { display: none; }
   .lp-qsplit-open .lp-qlist { display: none; }
   .lp-qlist { position: static; max-height: none; }
-  .lp-dopts { grid-template-columns: 1fr; }
-  .lp-dec { padding: 14px 16px; }
+  /* Варианты решения — в две колонки, «Не подтверждено» — во всю ширину: 88 px вместо трёх
+     строк по 46 px. Диалог вердикта остаётся в одну колонку (базовое правило .lp-dialog). */
+  .lp-dec .lp-dopts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .lp-dec .lp-dopt { min-height: 36px; padding: 5px 8px; }
+  .lp-dec .lp-dopt:last-child { grid-column: 1 / -1; }
+  .lp-dec { padding: 10px 16px 12px; }
+  .lp-dec.lp-dec-closed { padding-top: 8px; padding-bottom: 8px; }
+  .lp-dec-body, .lp-dec-f { margin-top: 8px; }
+  .lp-dcom { height: 52px; padding: 5px 10px; }
   .lp-kh, .lp-dopt .lp-kbd { display: none; }
 }
 @media (max-width: 816px) {
@@ -882,12 +900,22 @@ mark.lp-hl { background: var(--qhl); color: inherit; border-radius: 2px; padding
   .lp-kpi .lp-kv { margin-top: 6px; font-size: 22px; }
   .lp-kpi .lp-ks { display: none; }
 }
+/* Самые узкие телефоны (≤ 352): двум колонкам не хватает места для «Мошеннической схемы»,
+   варианты решения — в одну колонку. */
+@media (max-width: 352px) {
+  .lp-dec .lp-dopts { grid-template-columns: 1fr; }
+  /* Пояснение заголовка в раскрытой панели здесь занимает три строки — скрыто; сводка
+     черновика в свёрнутой полосе остаётся. */
+  .lp-dec:not(.lp-dec-closed) .lp-dec-t span { display: none; }
+}
 @media (pointer: coarse) {
   .lp-seg-btn, .lp-tab, .lp-icb, .lp-dd, .lp-btn-sm, .lp-btn-text, .lp-opt, .lp-sg { position: relative; }
   .lp-seg-btn::after, .lp-tab::after, .lp-icb::after, .lp-dd::after, .lp-btn-sm::after, .lp-btn-text::after, .lp-opt::after, .lp-sg::after {
     content: ""; position: absolute; inset: -7px -2px;
   }
   .lp-hi-del { opacity: 1; }
+  /* Кнопки решения на сенсорном экране — не ниже 40 px (в две колонки они соседние, ::after не расширяется). */
+  .lp-dopt { min-height: 40px; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }

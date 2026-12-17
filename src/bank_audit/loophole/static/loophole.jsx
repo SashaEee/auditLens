@@ -10,6 +10,10 @@ const QUEUE_FILTERS_EMPTY = Object.freeze({period_from: "", period_to: "", q_tex
 // Размер страницы общей базы (дублирует верхнюю границу limit на бэкенде).
 const PAGE_SIZE = 50;
 const QUEUE_PAGE_SIZE = 30;                       // страница очередей ЦК КС = repo.QUEUE_PAGE_SIZE
+// Малый экран для панели решения: узкий (≤ 916 px — варианты решения друг под другом) или низкий
+// (≤ 640 px) фрейм. На нём раскрытая «шторка» занимает больше половины высоты, поэтому панель
+// по умолчанию свёрнута в полосу. Порог ширины совпадает с media-запросом .lp-dec в loophole.css.
+const DEC_COMPACT_QUERY = "(max-width: 916px), (max-height: 640px)";
 
 // Названия банков вместо кодов bank_slug — только отображение: фильтры и API
 // по-прежнему работают с кодом. Неизвестный код показывается как есть.
@@ -2262,6 +2266,13 @@ function LoopholeApp() {
   const [qSort, setQSort] = useState("old");
   const [qOpen, setQOpen] = useState(false);
   const [drafts, setDrafts] = useState({});        // record_id → {cls, comment}
+  // Панель решения — «шторка»: на малом экране по умолчанию свёрнута (текст записи виден),
+  // на большом раскрыта. Пока эксперт не трогал кнопку, состояние следует за размером экрана;
+  // после «Свернуть» / «Развернуть» держится его выбор — до перезагрузки страницы.
+  const [decSmall, setDecSmall] = useState(() => window.matchMedia(DEC_COMPACT_QUERY).matches);
+  const [decChoice, setDecChoice] = useState(null);  // null — по экрану; иначе выбор эксперта
+  const decCollapsed = decChoice === null ? decSmall : decChoice;
+  const decExpandRef = useRef(null);                 // панель раскрыта только что: {focus} — куда ставить фокус
   const [reviewedCount, setReviewedCount] = useState(0);
   const [hiddenQueueIds, setHiddenQueueIds] = useState(new Set());
   const pendingRef = useRef(null);                 // отложенное решение ЦК КС
@@ -2274,6 +2285,13 @@ function LoopholeApp() {
   const searchRef = useRef(null);
   const commentRef = useRef(null);
   const readerRef = useRef(null);
+  // Поворот телефона или изменение окна: пока панель не свернули вручную, она следует за экраном.
+  useEffect(() => {
+    const mq = window.matchMedia(DEC_COMPACT_QUERY);
+    const onChange = (e) => setDecSmall(e.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
 
   const hasContext = (id) => !!(authz && authz.contexts && authz.contexts.some(c => c.id === id));
   const canQueue = hasContext("queue");
@@ -2570,7 +2588,9 @@ function LoopholeApp() {
     const d = draftOf(rec.record_id);
     const comment = (d.comment || "").trim();
     if (!d.cls || !comment) {
-      if (commentRef.current) commentRef.current.focus();
+      // Свёрнутая панель сначала раскрывается: скрытое поле комментария фокус не получит.
+      if (decCollapsed) { decExpandRef.current = {focus: true}; setDecChoice(false); }
+      else if (commentRef.current) commentRef.current.focus();
       return;
     }
     commitPending();
@@ -2652,6 +2672,32 @@ function LoopholeApp() {
   };
   useFocusLayer(accessOpen, accessSheetRef, () => setAccessOpen(false));
 
+  // Панель только что раскрыли (кнопкой, клавишей 1/2/3, «Решить в очереди» или ⌘Enter по
+  // неполному черновику): тело рисуется после смены состояния, поэтому следующим эффектом
+  // панель показывается целиком — в раскладке «список + карточка» на низком фрейме её низ
+  // оказывается за краем окна — и при необходимости фокус уходит в комментарий.
+  const decRecordId = qSel ? qSel.record_id : null;
+  useEffect(() => {
+    const expand = decExpandRef.current;
+    if (decCollapsed || !expand) return;
+    decExpandRef.current = null;
+    const body = document.getElementById("lp-dec-body");
+    const panel = body && body.parentElement;
+    const head = panel && panel.parentElement.querySelector(".lp-rd-head"); // сосед панели
+    if (panel && head) {
+      // Раскрытая панель липнет к низу окна, но в раскладке «список + карточка» её может
+      // зажать верх карточки — тогда полоса с кнопкой «Свернуть» уходит под липкую шапку.
+      // Прокручиваем документ так, чтобы шапка оказалась выше полосы (панель при этом
+      // остаётся прижатой к низу).
+      const headBottom = head.getBoundingClientRect().bottom + 8;
+      const need = headBottom - (window.innerHeight - panel.offsetHeight);
+      if (panel.getBoundingClientRect().top < headBottom && need > 0) {
+        window.scrollBy({top: Math.ceil(need)});
+      }
+    }
+    if (expand.focus && commentRef.current) commentRef.current.focus();
+  }, [decCollapsed, decRecordId]);
+
   // ── Клавиши: J/K — по списку, / — поиск, 1/2/3 и ⌘Enter — решение ────────
   useEffect(() => {
     const onKey = (e) => {
@@ -2678,6 +2724,9 @@ function LoopholeApp() {
         else if (e.key === "/") { e.preventDefault(); if (queueTextRef.current) queueTextRef.current.focus(); }
         else if (["1", "2", "3"].includes(e.key) && qSel && canMarkVerdict && !queueReadOnly) {
           setDraft(qSel.record_id, {cls: ["vulnerability", "fraud_scheme", "not_confirmed"][Number(e.key) - 1]});
+          // Выбор на свёрнутой панели раскрывает её: следующий шаг — комментарий. Фокус
+          // ставится в том же нажатии — символ клавиши не должен попасть в поле.
+          if (decCollapsed) { e.preventDefault(); decExpandRef.current = {focus: true}; setDecChoice(false); }
         }
       }
     };
@@ -3049,7 +3098,8 @@ function LoopholeApp() {
                                    queueFilterRef.current.history = false;
                                    setQueueHistory(false);
                                    openContext(kind === "fraud_scheme" ? "queue_schemes" : "queue");
-                                   setQueueSelectedId(r.record_id); setQOpen(true); }}>
+                                   setQueueSelectedId(r.record_id); setQOpen(true);
+                                   decExpandRef.current = {focus: false}; setDecChoice(false); }}>
               Решить в очереди<Icon name="right" size={14} /></button>}
           </div>
         )}
@@ -3355,43 +3405,60 @@ function LoopholeApp() {
     const modelKind = recordKind(r);
     const options = [["vulnerability", "Уязвимость", "1"], ["fraud_scheme", "Мошенническая схема", "2"],
       ["not_confirmed", "Не подтверждено", "3"]];
+    // Сводка черновика — в полосе панели: остаётся видимой, когда форма свёрнута.
+    const summary = !d.cls ? "Решение не выбрано"
+      : ok ? `${KIND_LABELS[d.cls][0]} · готово к сохранению` : `${KIND_LABELS[d.cls][0]} · нужен комментарий`;
     return (
-      <div className="lp-dec">
-        <div className="lp-dec-t">Решение эксперта<span>одно на запись, попадёт в историю</span></div>
-        <div className="lp-dopts" role="radiogroup" aria-label="Решение">
-          {options.map(([v, label, key]) => (
-            <button key={v} type="button" role="radio" aria-checked={d.cls === v}
-                    className={"lp-dopt" + (d.cls === v ? " lp-dopt-on" : "")}
-                    onClick={() => { setDraft(r.record_id, {cls: v}); if (commentRef.current) commentRef.current.focus(); }}>
-              <span className={"lp-sw lp-sw-" + KIND_LABELS[v][1]}></span>
-              <span>{label}{modelKind === v && <small>так считает модель</small>}</span>
-              <span className="lp-kbd">{key}</span>
-            </button>
-          ))}
-        </div>
-        {queueCopies(r).length > 0 && (
-          <label className="lp-dcopies" htmlFor="lp-apply-copies">
-            <input id="lp-apply-copies" type="checkbox" checked={d.applyCopies !== false}
-                   onChange={e => setDraft(r.record_id, {applyCopies: e.target.checked})} />
-            Применить и к {fmtInt(queueCopies(r).length)} {lpPlural(queueCopies(r).length, "копии", "копиям", "копиям")} в очереди
-            <span className="lp-muted"> — тот же фрагмент: №{queueCopies(r).join(", №")}</span>
-          </label>
-        )}
-        <label className="lp-sr-only" htmlFor="lp-queue-comment-input">Комментарий участника ЦК</label>
-        <textarea id="lp-queue-comment-input" ref={commentRef} className="lp-dcom" rows={3}
-                  value={d.comment} onChange={e => setDraft(r.record_id, {comment: e.target.value})}
-                  placeholder="Почему такое решение? Комментарий обязателен: его увидят аудиторы в истории записи." />
-        <div className="lp-dec-f">
-          <span className="lp-dhint">{!d.cls ? "Выберите решение"
-            : !ok ? "Добавьте комментарий: без него решение не сохранить" : "Готово к сохранению"}</span>
-          <button type="button" className="lp-btn lp-btn-primary" disabled={!ok || markBusy} onClick={saveDecision}>
-            Сохранить решение
+      <div className={"lp-dec" + (decCollapsed ? " lp-dec-closed" : "")}>
+        {/* Полоса видна всегда: заголовок, сводка черновика и кнопка «Свернуть» / «Развернуть». */}
+        <div className="lp-dec-bar">
+          <div className="lp-dec-t">Решение эксперта
+            <span>{decCollapsed ? summary : "одно на запись, попадёт в историю"}</span>
+          </div>
+          <button type="button" className="lp-btn lp-btn-sm lp-dec-toggle" aria-expanded={!decCollapsed}
+                  aria-controls="lp-dec-body" onClick={() => {
+                    if (decCollapsed) decExpandRef.current = {focus: false};
+                    setDecChoice(!decCollapsed);
+                  }}>
+            <Icon name={decCollapsed ? "down" : "up"} size={14} />{decCollapsed ? "Развернуть" : "Свернуть"}
           </button>
         </div>
-        <div className="lp-kh">
-          <span><span className="lp-kbd">J</span><span className="lp-kbd">K</span>по очереди</span>
-          <span><span className="lp-kbd">1</span><span className="lp-kbd">2</span><span className="lp-kbd">3</span>решение</span>
-          <span><span className="lp-kbd">⌘</span><span className="lp-kbd">Enter</span>сохранить</span>
+        <div className="lp-dec-body" id="lp-dec-body" hidden={decCollapsed}>
+          <div className="lp-dopts" role="radiogroup" aria-label="Решение">
+            {options.map(([v, label, key]) => (
+              <button key={v} type="button" role="radio" aria-checked={d.cls === v}
+                      className={"lp-dopt" + (d.cls === v ? " lp-dopt-on" : "")}
+                      onClick={() => { setDraft(r.record_id, {cls: v}); if (commentRef.current) commentRef.current.focus(); }}>
+                <span className={"lp-sw lp-sw-" + KIND_LABELS[v][1]}></span>
+                <span>{label}{modelKind === v && <small>так считает модель</small>}</span>
+                <span className="lp-kbd">{key}</span>
+              </button>
+            ))}
+          </div>
+          {queueCopies(r).length > 0 && (
+            <label className="lp-dcopies" htmlFor="lp-apply-copies">
+              <input id="lp-apply-copies" type="checkbox" checked={d.applyCopies !== false}
+                     onChange={e => setDraft(r.record_id, {applyCopies: e.target.checked})} />
+              Применить и к {fmtInt(queueCopies(r).length)} {lpPlural(queueCopies(r).length, "копии", "копиям", "копиям")} в очереди
+              <span className="lp-muted"> — тот же фрагмент: №{queueCopies(r).join(", №")}</span>
+            </label>
+          )}
+          <label className="lp-sr-only" htmlFor="lp-queue-comment-input">Комментарий участника ЦК</label>
+          <textarea id="lp-queue-comment-input" ref={commentRef} className="lp-dcom" rows={3}
+                    value={d.comment} onChange={e => setDraft(r.record_id, {comment: e.target.value})}
+                    placeholder="Почему такое решение? Комментарий обязателен: его увидят аудиторы в истории записи." />
+          <div className="lp-dec-f">
+            <span className="lp-dhint">{!d.cls ? "Выберите решение"
+              : !ok ? "Добавьте комментарий: без него решение не сохранить" : "Готово к сохранению"}</span>
+            <button type="button" className="lp-btn lp-btn-primary" disabled={!ok || markBusy} onClick={saveDecision}>
+              Сохранить решение
+            </button>
+          </div>
+          <div className="lp-kh">
+            <span><span className="lp-kbd">J</span><span className="lp-kbd">K</span>по очереди</span>
+            <span><span className="lp-kbd">1</span><span className="lp-kbd">2</span><span className="lp-kbd">3</span>решение</span>
+            <span><span className="lp-kbd">⌘</span><span className="lp-kbd">Enter</span>сохранить</span>
+          </div>
         </div>
       </div>
     );
