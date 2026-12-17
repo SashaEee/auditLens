@@ -16,7 +16,7 @@ from datetime import date, datetime
 from typing import Annotated
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -51,15 +51,22 @@ def get_session():
 def get_user_id(
     user: CurrentUser = Depends(get_current_user),
     session=Depends(get_session),
+    x_authentik_name: Annotated[str | None, Header()] = None,
 ) -> str:
     """Единая граница базового доступа: trusted principal (X-Authentik-*
     от nginx) и отсутствие explicit revoke в membership. Возвращает username.
     401 — без principal, 403 — при явно неактивной membership.
-    Переопределяется в тестах через app.dependency_overrides."""
+    Переопределяется в тестах через app.dependency_overrides.
+
+    X-Authentik-Name читается здесь только для признака наличия имени: без заголовка
+    web/auth.py подставляет в principal.name логин, и это не ФИО."""
     principal = authorization.require_member(user, session=session)
     # Справочное имя principal фиксируем короткой транзакцией до бизнес-операции:
     # advisory lock снимается после commit, а не удерживается на весь запрос.
-    authorization.touch_principal(principal, session=session)
+    authorization.touch_principal(
+        principal, session=session,
+        name_provided=bool(x_authentik_name and x_authentik_name.strip()),
+    )
     session.commit()
     return principal.username
 
@@ -107,7 +114,7 @@ def verification_queue(
     q_title: str | None = None,
     q_text: str | None = None,
     participant: str | None = None,
-    limit: Annotated[int, Query(ge=1, le=500)] = repo.QUEUE_PAGE_SIZE,
+    limit: Annotated[int, Query(ge=1, le=500)] = repo.QUEUE_LEGACY_LIMIT,
     offset: Annotated[int, Query(ge=0)] = 0,
     user_id: str = Depends(get_user_id),
     session=Depends(get_session),
@@ -121,8 +128,9 @@ def verification_queue(
     дате публикации поста, ``q_title`` — по заголовку и названию, ``q_text`` —
     по тексту поста, фрагменту и сути, ``participant`` — автор любого решения
     (только при ``history=true``, иначе 422). Постраничная выдача: ``limit`` записей
-    (1–500, по умолчанию ``QUEUE_PAGE_SIZE``) начиная с ``offset``; ``total`` — все
-    записи среза под теми же фильтрами без лимита выдачи.
+    (1–500) начиная с ``offset``; ``total`` — все записи среза под теми же фильтрами
+    без лимита выдачи. Без ``limit`` — legacy-предел 500 (``QUEUE_LEGACY_LIMIT``) для
+    прежних клиентов; интерфейс явно запрашивает страницы по ``QUEUE_PAGE_SIZE`` (30).
     """
     authorization.require_role(
         user_id, authorization.ROLE_CCKS_EXPERT, action="queue_access", session=session,

@@ -5,7 +5,7 @@
 """
 from __future__ import annotations
 
-from sqlalchemy import text
+from sqlalchemy import event, text
 
 from bank_audit.loophole import repository as repo
 from tests.loophole import test_record_verdict_authorization as access
@@ -202,3 +202,121 @@ def test_history_correction_journals_previous_snapshot_verdict(client, session):
     assert card["expert_decisions"][-1]["previous"] == "fraud_scheme"
     assert card["expert_decisions"][-1]["decision"] == "vulnerability"
     assert card["expert_decisions"][-1]["source"] == "history"
+
+
+# ── Единый набор актуальных решений истории ───────────────────────────────────
+# Спека fix-verification-queue-review, требование «Единый набор актуальных решений
+# истории»: страница истории и её total считают последнее решение по снимку через один
+# общий набор строк (CTE latest_snapshot_decision с ROW_NUMBER), а не повторными
+# скалярными подзапросами — при прежнем результате: ручной приоритет, пара
+# decided_at, decision_id, класс записи, reviewed_at, порядок и total.
+
+def _mixed_history(session) -> dict[str, int]:
+    """История с ручным приоритетом, равными decided_at и not_confirmed по снимку."""
+    manual = _record(session, "sha-hv-manual", verdict_model="manual", classification="fraud_scheme")
+    session.execute(text(
+        "UPDATE loophole_record SET classified_at = '2026-09-05T10:00:00' WHERE record_id = :id"
+    ), {"id": manual})
+    # Более позднее решение по снимку «уязвимость» не перекрывает ручной вердикт «схема».
+    _snapshot(session, "sha-hv-manual", source=11, research_id=11, record_id=manual,
+              decision="vulnerability", decided_at="2026-09-20T10:00:00")
+    # Равные decided_at: побеждает больший decision_id — вставленное вторым «схема».
+    tie = _snapshot(session, "sha-hv-tie", source=12, research_id=12,
+                    decision="vulnerability", decided_at="2026-09-10T10:00:00")
+    _snapshot(session, "sha-hv-tie", source=13, research_id=13, record_id=tie,
+              decision="fraud_scheme", decided_at="2026-09-10T10:00:00")
+    older = _snapshot(session, "sha-hv-older", source=14, research_id=14,
+                      decision="vulnerability", decided_at="2026-09-01T10:00:00")
+    _snapshot(session, "sha-hv-negative", source=15, research_id=15,
+              decision="not_confirmed", decided_at="2026-09-25T10:00:00")
+    return {"manual": manual, "tie": tie, "older": older}
+
+
+def _sql_of(session, run) -> list[str]:
+    """SQL-выражения (без параметров, с нормализованными пробелами), выполненные в run()."""
+    statements = []
+
+    def capture(_conn, _cursor, statement, _parameters, _context, _executemany):
+        statements.append(" ".join(statement.split()))
+
+    engine = session.get_bind()
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        run()
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    return statements
+
+
+def test_history_page_and_total_follow_manual_priority_ties_class_and_sort(session):
+    """Сценарий «План и результаты истории»: страница истории и total выводят актуальный
+    вердикт одним правилом — ручной вердикт приоритетен над более поздним снимком, при
+    равных decided_at побеждает больший decision_id; класс записи, reviewed_at, порядок
+    new/old и total под фильтром класса согласованы между собой и со срезом страниц."""
+    ids = _mixed_history(session)
+
+    newest = repo.list_verification_queue(history=True, sort="new", session=session)
+    oldest = repo.list_verification_queue(history=True, sort="old", session=session)
+    assert _ids(newest) == [ids["tie"], ids["manual"], ids["older"]]
+    assert _ids(oldest) == [ids["older"], ids["manual"], ids["tie"]]
+    by_id = {row["record_id"]: row for row in newest}
+    assert by_id[ids["manual"]]["classification"] == "fraud_scheme"       # ручной приоритет
+    assert by_id[ids["manual"]]["reviewed_at"] == "2026-09-05T10:00:00"   # classified_at
+    assert by_id[ids["tie"]]["classification"] == "fraud_scheme"          # больший decision_id
+    assert by_id[ids["tie"]]["reviewed_at"] == "2026-09-10T10:00:00"
+    assert by_id[ids["older"]]["classification"] == "vulnerability"
+    assert repo.count_verification_queue(history=True, session=session) == 3
+    for kind, expected in (("fraud_scheme", [ids["tie"], ids["manual"]]),
+                           ("vulnerability", [ids["older"]])):
+        history = repo.list_verification_queue(
+            classification=kind, history=True, sort="new", session=session)
+        assert _ids(history) == expected
+        assert all(row["classification"] == kind for row in history)
+        assert repo.count_verification_queue(
+            classification=kind, history=True, session=session) == len(expected)
+    # Страница и total согласованы под limit/offset: страницы режут тот же порядок.
+    pages = [repo.list_verification_queue(history=True, sort="new", limit=2, offset=offset,
+                                          session=session) for offset in (0, 2)]
+    assert [_ids(page) for page in pages] == [[ids["tie"], ids["manual"]], [ids["older"]]]
+    assert sum(len(page) for page in pages) == repo.count_verification_queue(
+        history=True, session=session)
+
+
+def test_history_api_page_and_total_agree_on_effective_verdict(client, session):
+    """Страница истории и total одного ответа API следуют одному правилу: классы и
+    reviewed_at записей согласованы с total под фильтром класса."""
+    _expert(session)
+    ids = _mixed_history(session)
+    session.commit()
+
+    data = client.get(f"{API}/queue", headers=access._HEADERS, params={
+        "history": "true", "sort": "new", "classification": "fraud_scheme"}).json()
+    assert [row["record_id"] for row in data["records"]] == [ids["tie"], ids["manual"]]
+    assert [row["classification"] for row in data["records"]] == ["fraud_scheme"] * 2
+    assert [row["reviewed_at"] for row in data["records"]] == [
+        "2026-09-10T10:00:00", "2026-09-05T10:00:00"]
+    assert data["count"] == data["total"] == 2
+    whole = client.get(f"{API}/queue", headers=access._HEADERS,
+                       params={"history": "true", "sort": "old"}).json()
+    assert [row["record_id"] for row in whole["records"]] == [
+        ids["older"], ids["manual"], ids["tie"]]
+    assert whole["total"] == 3
+
+
+def test_history_statements_read_latest_decision_through_one_shared_set(session):
+    """По выполняемому SQL: страница истории и её total читают последнее решение по
+    снимку из одного общего набора строк — CTE latest_snapshot_decision с ROW_NUMBER;
+    в каждом таком запросе цепочка журнала решений встречается один раз, без повторных
+    скалярных подзапросов «… LIMIT 1»."""
+    _mixed_history(session)
+    page = _sql_of(session, lambda: repo.list_verification_queue(
+        history=True, sort="new", session=session))
+    total = _sql_of(session, lambda: repo.count_verification_queue(
+        history=True, session=session))
+    mains = [sql for sql in page if sql.startswith("WITH latest_snapshot_decision AS")]
+    assert len(mains) == 1                                  # выдача — один запрос среза
+    assert len(total) == 1 and total[0].startswith("WITH latest_snapshot_decision AS")
+    for sql in [*mains, *total]:
+        assert "ROW_NUMBER() OVER (PARTITION BY verification_import.record_id " in sql
+        assert sql.count("JOIN loophole_verification_decision AS decision") == 1
+        assert "LIMIT 1)" not in sql

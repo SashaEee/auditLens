@@ -14,9 +14,12 @@ from sqlalchemy.orm import sessionmaker
 from bank_audit.loophole import authorization
 from bank_audit.loophole import repository as repo
 from bank_audit.loophole.web import get_user_id
+from tests.loophole import test_record_verdict_authorization as access
 from tests.loophole.conftest import SCHEMA_SQL
-from tests.loophole.test_record_verdict_authorization import session
 from tests.loophole.test_queue_filters_search import _principal, _record
+
+session = access.session
+client = access.client
 
 
 def _engine(path, *, autocommit=False):
@@ -166,3 +169,49 @@ def test_existing_duplicates_return_one_canonical_participant(session):
     assert repo.list_queue_participants(session=session) == [
         {"user_id": "expert", "name": "Актуальное имя"}
     ]
+
+
+# ── Отсутствие X-Authentik-Name: реальный HTTP-запрос ─────────────────────────
+# Спека fix-verification-queue-review, требование «Отсутствие имени не затирает ФИО».
+# access._HEADERS передают только X-Authentik-Username; web/auth.py в этом случае
+# подставляет в CurrentUser.name логин — для principal это не имя.
+
+def _display_names(session, username):
+    return session.execute(text(
+        "SELECT display_name FROM loophole_principal WHERE username = :u"
+    ), {"u": username}).scalars().all()
+
+
+def test_request_without_name_header_creates_principal_with_null_name(client, session):
+    """Сценарий «Первый запрос без имени»: новый principal получает одну строку с
+    display_name=NULL, а не с логином; повторный запрос дубль не создаёт; участник
+    находится по логину."""
+    access._access(session)
+    repo.add_record_decision(_record(session, "sha-first-noname"), decided_by=access._USERNAME,
+                             previous=None, decision="vulnerability", comment=None,
+                             source="queue", session=session)
+    session.commit()
+
+    for _ in range(2):
+        assert client.get("/api/loophole/contexts", headers=access._HEADERS).status_code == 200
+
+    assert _display_names(session, access._USERNAME) == [None]
+    assert [p for p in repo.list_queue_participants(session=session)
+            if p["user_id"] == access._USERNAME] == [{"user_id": access._USERNAME, "name": None}]
+
+
+def test_request_without_name_header_keeps_existing_display_name(client, session):
+    """Сценарий «Заголовок отсутствует после известного ФИО»: сохранённое ФИО не
+    заменяется логином, строка не перезаписывается (updated_at не меняется)."""
+    access._access(session)
+    session.execute(text(
+        "INSERT INTO loophole_principal (username, display_name) VALUES (:u, 'Иванов И. И.')"
+    ), {"u": access._USERNAME})
+    session.commit()
+
+    assert client.get("/api/loophole/contexts", headers=access._HEADERS).status_code == 200
+
+    row = session.execute(text(
+        "SELECT display_name, updated_at FROM loophole_principal WHERE username = :u"
+    ), {"u": access._USERNAME}).one()
+    assert row.display_name == "Иванов И. И." and row.updated_at is None

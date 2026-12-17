@@ -269,8 +269,9 @@ def test_queue_response_keeps_backward_compatible_contract(session):
 
 
 def test_queue_enrichment_uses_single_batch_query(session):
-    """Батч-обогащение без N+1: на список очереди ровно два SELECT —
-    сама очередь и один запрос решений по record_id IN (...)."""
+    """Батч-обогащение без N+1: на список очереди ровно два запроса данных — сама
+    очередь (история начинается с WITH — общий CTE последнего решения по снимку) и один
+    запрос решений по record_id IN (...)."""
     for number in range(3):
         _seed_record_with_two_decisions(session, sha=f"sha-batch-{number}", base=number * 1000)
 
@@ -288,7 +289,7 @@ def test_queue_enrichment_uses_single_batch_query(session):
 
     assert len(records) == 3
     assert all(r["decisions"] for r in records), "решения не прикреплены"
-    selects = [s for s in statements if s.lstrip().upper().startswith("SELECT")]
+    selects = [s for s in statements if s.lstrip().upper().startswith(("SELECT", "WITH"))]
     assert len(selects) == 2, f"ожидался один батч-запрос, получено SELECT: {len(selects)}"
     assert "IN (" in selects[-1].upper()
 

@@ -1,6 +1,8 @@
 """Постраничная выдача очередей ЦК КС: limit/offset у GET /queue и GET /queue/rejected.
 
-Правка без отдельной спецификации: контракт — QUEUE_PAGE_SIZE (30) записей за запрос,
+Контракт (fix-verification-queue-review, «Legacy-лимит очереди без параметров»):
+интерфейс явно запрашивает страницу QUEUE_PAGE_SIZE (30) записей; GET /queue без
+``limit`` сохраняет legacy-предел 500, GET /queue/rejected без ``limit`` — 30;
 ``total`` — весь срез под теми же фильтрами без лимита, форма ответа прежняя.
 Слои приёмки те же, что в test_queue_filters_search: репозиторий на in-memory SQLite,
 параметры API через TestClient с реальной авторизацией (роль перечитывается из БД),
@@ -9,9 +11,13 @@
 from __future__ import annotations
 
 import re
+from datetime import date
+
+from sqlalchemy import text
 
 from bank_audit.loophole import repository as repo
 from tests.loophole import test_record_verdict_authorization as access
+from tests.loophole.test_queue_effective_verdict import _sql_of
 from tests.loophole.test_queue_filters_search import (
     SRC,
     _between,
@@ -30,6 +36,8 @@ session = access.session
 client = access.client
 API = "/api/loophole"
 N = repo.QUEUE_PAGE_SIZE + 5            # 35: полная страница и хвост
+LEGACY_LIMIT = 500                       # предел GET /queue без limit (до постраничной выдачи)
+BIG = LEGACY_LIMIT + 5                   # 505: хвост за legacy-пределом
 
 
 def _awaiting(session, n, *, headline="Запись", conf=None) -> list[int]:
@@ -41,10 +49,11 @@ def _awaiting(session, n, *, headline="Запись", conf=None) -> list[int]:
 
 # ── Репозиторий: страница по умолчанию, разрезание порядка, total ─────────────
 
-def test_default_page_is_page_size_and_total_counts_whole_queue(session):
-    """Без параметров — ровно QUEUE_PAGE_SIZE записей с начала порядка; total без лимита."""
+def test_explicit_page_limit_is_page_size_and_total_counts_whole_queue(session):
+    """Явный limit=QUEUE_PAGE_SIZE (его передаёт интерфейс) — ровно 30 записей с начала
+    порядка; total без лимита. Дефолт без limit — legacy-предел 500 (секция ниже)."""
     ids = _awaiting(session, N)
-    page = repo.list_verification_queue(session=session)
+    page = repo.list_verification_queue(limit=repo.QUEUE_PAGE_SIZE, session=session)
     assert len(page) == repo.QUEUE_PAGE_SIZE == 30
     assert _ids(page) == ids[:repo.QUEUE_PAGE_SIZE]
     assert repo.count_verification_queue(session=session) == N
@@ -99,13 +108,14 @@ def test_filters_and_pages_compose_and_total_is_under_filters(session):
 
 # ── API: GET /queue ───────────────────────────────────────────────────────────
 
-def test_queue_api_default_page_and_explicit_window(client, session):
-    """Без параметров — 30 записей, total 35; явное окно — его хвост; offset за концом —
-    пустая страница с прежним total; форма ответа прежняя."""
+def test_queue_api_explicit_page_and_explicit_window(client, session):
+    """Страница интерфейса (limit=30) — 30 записей, total 35; явное окно — его хвост;
+    offset за концом — пустая страница с прежним total; форма ответа прежняя."""
     _expert(session)
     ids = _awaiting(session, N)
     session.commit()
-    data = client.get(f"{API}/queue", headers=access._HEADERS).json()
+    data = client.get(f"{API}/queue", headers=access._HEADERS,
+                      params={"limit": repo.QUEUE_PAGE_SIZE}).json()
     assert set(data) == {"records", "count", "total"}
     assert data["count"] == len(data["records"]) == 30 and data["total"] == N
     assert [r["record_id"] for r in data["records"]] == ids[:30]
@@ -152,6 +162,146 @@ def test_queue_api_rejects_out_of_range_limit_and_offset(client, session):
             assert "records" not in denied.json()
         ok = client.get(f"{API}{path}", headers=access._HEADERS, params={"limit": 500, "offset": 0})
         assert ok.status_code == 200
+
+
+# ── Legacy-лимит GET /queue без limit: 500 записей, полный total ──────────────
+# Спека fix-verification-queue-review, требование «Legacy-лимит очереди без параметров»:
+# прежний клиент, не знающий о пагинации, получает до 500 записей (как до PR №18), а не
+# одну страницу интерфейса; явный limit остаётся в границах 1–500.
+
+def _bulk_awaiting(session, n, prefix="sha-legacy") -> list[int]:
+    """n ожидающих записей одним executemany; record_id растёт с номером — порядок
+    «old» детерминирован, как у _awaiting."""
+    session.execute(text(
+        "INSERT INTO loophole_record (sha256, title, is_loophole, verdict_model, classification, "
+        "verdict_confidence, verdict_reason, status) VALUES (:sha, 'Запись', 1, 'model', "
+        "'vulnerability', 0.5, 'причина', 'preliminary')"
+    ), [{"sha": f"{prefix}-{i}"} for i in range(n)])
+    ids = session.execute(text(
+        "SELECT record_id FROM loophole_record WHERE sha256 LIKE :pattern ORDER BY record_id"
+    ), {"pattern": f"{prefix}-%"}).scalars().all()
+    assert len(ids) == n
+    return ids
+
+
+def test_repository_legacy_default_limit_is_500_and_explicit_limit_is_a_page(session):
+    """Сценарии «Запрос прежнего клиента» и «Постраничный интерфейс» на уровне репозитория:
+    без limit — 500 записей legacy-предела, а не страница; total полный; явный limit=30 —
+    страница (хвост за 500 — на следующей); границы 1 и 500 отдают ровно столько."""
+    ids = _bulk_awaiting(session, BIG)
+    legacy = repo.list_verification_queue(session=session)
+    assert len(legacy) == LEGACY_LIMIT and _ids(legacy) == ids[:LEGACY_LIMIT]
+    assert repo.count_verification_queue(session=session) == BIG
+    assert _ids(repo.list_verification_queue(limit=30, session=session)) == ids[:30]
+    tail = repo.list_verification_queue(limit=30, offset=LEGACY_LIMIT, session=session)
+    assert _ids(tail) == ids[LEGACY_LIMIT:]
+    assert len(repo.list_verification_queue(limit=1, session=session)) == 1
+    assert _ids(repo.list_verification_queue(limit=LEGACY_LIMIT, session=session)) == ids[:LEGACY_LIMIT]
+
+
+def test_queue_api_legacy_client_without_limit_gets_500_of_505(client, session):
+    """Сценарий «Запрос прежнего клиента»: GET /queue без limit при 505 записях — count=500,
+    total=505, порядок и поля записей те же, что у явного limit=500; интерфейс с limit=30
+    получает страницу при полном total; границы явного limit — 1 и 500, 501 — 422."""
+    _expert(session)
+    ids = _bulk_awaiting(session, BIG)
+    session.commit()
+    data = client.get(f"{API}/queue", headers=access._HEADERS).json()
+    assert set(data) == {"records", "count", "total"}
+    assert data["count"] == LEGACY_LIMIT and data["total"] == BIG
+    assert [r["record_id"] for r in data["records"]] == ids[:LEGACY_LIMIT]
+    assert all("raw_text" not in r for r in data["records"])
+    explicit = client.get(f"{API}/queue", headers=access._HEADERS,
+                          params={"limit": LEGACY_LIMIT}).json()
+    assert explicit["records"] == data["records"] and explicit["total"] == BIG
+    first = client.get(f"{API}/queue", headers=access._HEADERS, params={"limit": 30}).json()
+    assert first["count"] == 30 and first["total"] == BIG
+    assert [r["record_id"] for r in first["records"]] == ids[:30]
+    assert client.get(f"{API}/queue", headers=access._HEADERS,
+                      params={"limit": 1}).json()["count"] == 1
+    assert client.get(f"{API}/queue", headers=access._HEADERS,
+                      params={"limit": 501}).status_code == 422
+
+
+# ── Копии между страницами: copy_ids по всему срезу ожидающей очереди ────────
+# Спека fix-verification-queue-review, требование «Точные копии независимо от
+# страницы»: связи считаются до limit/offset, поэтому копия с другой страницы
+# доступна для массового решения; записи вне среза и уже проверенные — нет.
+
+COPY = "Фрагмент текста записи, одинаковый у всех копий"      # ≥ 20 символов после нормализации
+
+
+def _copies(session, n, prefix="sha-copy", **fields) -> list[int]:
+    return [_record(session, f"{prefix}-{i}", snippet=COPY, **fields) for i in range(n)]
+
+
+def _copy_links(ids) -> dict[int, list[int]]:
+    """Ожидаемые связи: каждая запись среза ссылается на все остальные."""
+    return {record_id: sorted(x for x in ids if x != record_id) for record_id in ids}
+
+
+def test_awaiting_copies_link_across_the_page_boundary(session):
+    """Сценарий «Копия на следующей странице»: у 31 ожидающей записи одного класса
+    одинаковый фрагмент; страницы по 30 содержат связи друг с другом, включая границу
+    30/31 — тридцатая ссылается на 31-ю, та — на все первые тридцать."""
+    ids = _copies(session, 31)
+    first = repo.list_verification_queue(limit=30, session=session)
+    second = repo.list_verification_queue(limit=30, offset=30, session=session)
+    assert _ids(first) == ids[:30] and _ids(second) == [ids[30]]
+    expected = _copy_links(ids)
+    for row in first + second:
+        assert sorted(row["copy_ids"]) == expected[row["record_id"]]
+    assert ids[30] in first[29]["copy_ids"] and ids[29] in second[0]["copy_ids"]
+
+
+def test_copies_outside_the_filtered_slice_are_not_offered(session):
+    """Сценарий «Копия не входит в фильтр»: тот же фрагмент у записи другого класса, вне
+    фильтра периода и у уже проверенной записи не попадает в copy_ids ожидающей
+    выборки; копия другого класса входит в связи, когда класс не фильтруется."""
+    inside = _copies(session, 3, "sha-copy-in", published_at="2026-12-10")
+    other_class = _record(session, "sha-copy-class", snippet=COPY, classification="fraud_scheme",
+                          published_at="2026-12-10")
+    _record(session, "sha-copy-outside", snippet=COPY, published_at="2026-11-01")   # вне периода
+    _manual(session, "sha-copy-done", decided_by="alpha", snippet=COPY,
+            published_at="2026-12-10")                                              # уже проверена
+    window = {"limit": 30, "period_from": date(2026, 12, 1)}
+
+    rows = repo.list_verification_queue(classification="vulnerability", session=session, **window)
+    assert _ids(rows) == inside
+    for row in rows:
+        assert sorted(row["copy_ids"]) == _copy_links(inside)[row["record_id"]]
+    whole = repo.list_verification_queue(session=session, **window)
+    assert _ids(whole) == inside + [other_class]
+    for row in whole:
+        assert sorted(row["copy_ids"]) == _copy_links(inside + [other_class])[row["record_id"]]
+
+
+def test_awaiting_copies_come_from_one_batch_query_and_only_for_the_awaiting_queue(session):
+    """Копии ожидающей очереди — один батч-запрос полного отфильтрованного среза: тот же
+    WHERE, что у выдачи, без LIMIT/OFFSET и без raw_text; история и отклонённые
+    массового решения не делают и запроса копий не выполняют."""
+    _copies(session, 3)
+    _manual(session, "sha-copy-h", decided_by="alpha", snippet=COPY)
+    _rejected(session, "sha-copy-r", snippet=COPY)
+    copies_query = "SELECT record.record_id, record.snippet FROM"
+
+    statements = _sql_of(session, lambda: repo.list_verification_queue(limit=30, session=session))
+    copies = [statement for statement in statements if copies_query in statement]
+    assert len(copies) == 1
+    assert "LIMIT" not in copies[0] and "OFFSET" not in copies[0] and "raw_text" not in copies[0]
+    assert "record.is_loophole = TRUE" in copies[0]            # срез ожидающей очереди
+
+    filtered = _sql_of(session, lambda: repo.list_verification_queue(
+        limit=30, classification="fraud_scheme", period_from=date(2026, 12, 1), session=session))
+    copies = [statement for statement in filtered if copies_query in statement]
+    assert len(copies) == 1
+    # Те же условия, что у выдачи: период и тип записи (параметры — ? в qmark-стиле SQLite).
+    assert "record.published_at >=" in copies[0] and "THEN 'not_confirmed' END) = ?" in copies[0]
+
+    for call in (lambda: repo.list_verification_queue(history=True, session=session),
+                 lambda: repo.list_rejected_queue(session=session)):
+        assert not [statement for statement in _sql_of(session, call)
+                    if "record.record_id, record.snippet" in statement]
 
 
 # ── API: GET /queue/rejected ──────────────────────────────────────────────────
@@ -258,7 +408,7 @@ def test_queue_pager_is_under_list_and_clamps_to_pages():
                      "onClick={() => goQueuePage(queuePage + 1)}", 'aria-live="polite"'):
         assert fragment in pager, fragment
     assert _norm("const queuePages = Math.max(1, Math.ceil(queueTotal / QUEUE_PAGE_SIZE));") in _norm(source)
-    go = _norm(_between(source, "const goQueuePage = (page) => {", "const qSel = queueList.find"))
+    go = _norm(_between(source, "const goQueuePage = (page) => {", "const queueTargetRow = "))
     assert "Math.max(0,Math.min(queuePages-1,page))" in go
     assert "queuePageRef.current=next;setQueuePage(next);setQueueSelectedId(null);loadQueue();" in go
     css = LOOPHOLE_CSS.read_text(encoding="utf-8")

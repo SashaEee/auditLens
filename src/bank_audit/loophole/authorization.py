@@ -135,9 +135,13 @@ def _principal_write_lock(session, username: str):
     yield
 
 
-def _write_principal(user: CurrentUser, *, session) -> None:
-    """Вставляет или обновляет все строки пользователя под per-user блокировкой."""
-    name = (user.name or "").strip() or None
+def _write_principal(user: CurrentUser, *, session, name_provided: bool = True) -> None:
+    """Вставляет или обновляет все строки пользователя под per-user блокировкой.
+
+    name_provided=False — заголовка X-Authentik-Name не было (или он пуст): в
+    CurrentUser.name тогда лежит fallback-логин из web/auth.py, а не ФИО.
+    Существующие строки не меняем, новую создаём с display_name=NULL."""
+    name = ((user.name or "").strip() or None) if name_provided else None
     params = {"u": user.username, "n": name}
     select = text(
         f"SELECT display_name FROM {schema.T_PRINCIPAL} WHERE username = :u "
@@ -152,23 +156,24 @@ def _write_principal(user: CurrentUser, *, session) -> None:
         rows = session.execute(select, params).all()
         if not rows:
             session.execute(insert, params)
-        elif any((row[0] or None) != name for row in rows):
+        elif name_provided and any((row[0] or None) != name for row in rows):
             session.execute(update, params)
 
 
-def touch_principal(user: CurrentUser, *, session=None) -> None:
+def touch_principal(user: CurrentUser, *, session=None, name_provided: bool = True) -> None:
     """Поддерживает отображаемое имя principal без гонок и дублей.
 
     Request-сессия фиксируется вызывающим кодом сразу после возврата; best-effort
     сессия завершается контекстным commit. Блокировка удерживается только до этого
-    короткого commit, а не на всю бизнес-операцию.
+    короткого commit, а не на всю бизнес-операцию. name_provided — был ли во входящем
+    запросе непустой X-Authentik-Name (см. _write_principal).
     """
     if session is not None:
-        _write_principal(user, session=session)
+        _write_principal(user, session=session, name_provided=name_provided)
         return
     try:
         with db.session() as own:
-            _write_principal(user, session=own)
+            _write_principal(user, session=own, name_provided=name_provided)
     except SQLAlchemyError as e:
         log.warning("[authorization] не удалось обновить principal %s: %s",
                     user.username, type(e).__name__)

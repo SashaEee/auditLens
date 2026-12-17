@@ -547,8 +547,9 @@ def test_queue_filter_panel_fields_and_visibility_rules():
 
 def test_queue_empty_state_texts_follow_active_filters():
     """Контракт пустого состояния: при активных фильтрах — «Ничего не найдено по заданным
-    фильтрам» и кнопка «Сбросить фильтры»; без фильтров — прежние тексты."""
-    block = _norm(_between(_jsx(), ") : !queueList.length ? (", ") : (\n        <div"))
+    фильтрам» и кнопка «Сбросить фильтры»; без фильтров — прежние тексты. При активной
+    явной цели из каталога пустой список пустым состоянием не подменяется."""
+    block = _norm(_between(_jsx(), ") : !queueList.length && !queueTarget ? (", ") : (\n        <div"))
     assert 'queueFiltersActive?"Ничегоненайденопозаданнымфильтрам"' in block
     assert "{queueFiltersActive&&<button" in block and "Сброситьфильтры" in block
     for text in ("Очередьлазеекразобрана", "Очередьсхемразобрана", "Историяпокапуста",
@@ -624,11 +625,54 @@ def test_api_request_records_display_name_from_trusted_header(client, session):
         {"user_id": "status-user", "name": "Статусов С. С."}]
 
 
+def test_api_request_without_name_header_keeps_stored_display_name(client, session):
+    """Сценарий «Заголовок отсутствует после известного ФИО»
+    (fix-verification-queue-review): запрос без X-Authentik-Name не заменяет
+    сохранённое ФИО логином — fallback web/auth.py name=username не должен
+    попадать в loophole_principal; строка не перезаписывается."""
+    _manual(session, "sha-noname", decided_by="status-user")
+    session.execute(text("INSERT INTO loophole_principal (username, display_name) "
+                         "VALUES ('status-user', 'Иванов И. И.')"))
+    _expert(session)
+    session.commit()
+    response = client.get(f"{API}/queue/participants", headers=access._HEADERS)
+    assert response.status_code == 200
+    row = session.execute(text("SELECT display_name, updated_at FROM loophole_principal "
+                               "WHERE username = 'status-user'")).one()
+    assert row.display_name == "Иванов И. И." and row.updated_at is None
+    assert [p for p in response.json()["participants"] if p["user_id"] == "status-user"] == [
+        {"user_id": "status-user", "name": "Иванов И. И."}]
+
+
 def test_queue_text_field_is_live_from_three_chars():
     """Контракт живого поиска: «Текст» — контролируемое поле, фильтр от трёх символов
     через 350 мс после ввода; «Наименование» — по-прежнему Enter/blur."""
     source = _jsx()
     assert 'value={queueTextDraft} onChange={e => setQueueTextDraft(e.target.value)}' in source
     assert "typed.length >= 3 ? typed : \"\"" in source
-    assert "setTimeout(() => applyQueueFilters({q_text: next}), 350)" in source
+    # Таймер отменяемый и с поколением: устаревший ввод не применяется (спека
+    # «Отмена устаревшего живого поиска»); сброс и снятие чипа его отменяют.
+    assert "if (generation !== queueTextGenRef.current) return;" in source
+    assert "applyQueueFilters({q_text: next});" in source and "}, 350);" in source
+    assert 'const resetQueueFilters = () => { cancelQueueTextSearch("");' in source
+    assert 'if (key === "q_text") cancelQueueTextSearch("");' in source
     assert '<input ref={queueTextRef} type="search" value={queueTextDraft}' in source   # «/» ведёт в «Текст»
+
+
+# ── Миграция: trigram-индекс стога содержания q_text ─────────────────────────
+# Спека fix-verification-queue-review, требование «Индексированное выполнение поиска
+# по содержанию». Postgres-специфика проверяется текстом миграции, без её выполнения.
+
+def test_queue_text_search_migration_indexes_the_query_expression():
+    """Миграция создаёт trigram GIN-индекс выражения, совпадающего с _QUEUE_TEXT_HAY
+    буква в букву (без квалификатора record.) — иначе планировщик его не возьмёт;
+    идемпотентный и без блокировки записи (CONCURRENTLY, накат вне транзакции);
+    новое расширение не требуется: pg_trgm установлен миграцией 080."""
+    files = sorted((SRC.parents[2] / "migrations").glob("*_loophole_queue_text_search_index.sql"))
+    assert len(files) == 1, files
+    sql = files[0].read_text(encoding="utf-8").lower()
+    normalized = _norm(sql)
+    assert "createindexconcurrentlyifnotexistsidx_loophole_record_queue_text_trgm" in normalized
+    expression = _norm(repo._QUEUE_TEXT_HAY.replace("record.", "").lower())
+    assert "usinggin((" + expression + ")gin_trgm_ops)" in normalized
+    assert "create extension" not in sql

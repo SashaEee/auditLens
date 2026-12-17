@@ -1,4 +1,4 @@
-/* Собрано из loophole.jsx (sha256 2d076a4089c0365f83fa1582160629d136549287622c9aeef6a43cc006e41774). Не править вручную: node scripts/build_loophole_js.mjs */
+/* Собрано из loophole.jsx (sha256 64848be6bc4a5ee7481be8bb6761bcc1f4feb327d962f006bdf630b1e3f3e60a). Не править вручную: node scripts/build_loophole_js.mjs */
 /* loophole.jsx — вкладка «Уязвимости» в системе AuditLens: база (сводка, фильтры,
    список и карточка записи, Excel, аудит-дела), исследование агента одной
    колонкой, очередь решений ЦК КС и панель «Доступ». Права решает сервер. */
@@ -694,6 +694,19 @@ function LoopholeApp() {
     rejected: false
   });
   const queueRequestRef = useRef(0);
+  // ── Явная цель «Решить в очереди» из каталога: {recordId, generation, status, record}.
+  // Пока цель активна, карточка и решение относятся только к ней — первая запись
+  // страницы её не подменяет. status: loading | ready | reviewed | missing | denied |
+  // error. Ручной выбор записи списка, смена вкладки или режима и сохранённое решение
+  // цель очищают; ref — для loadQueue (useCallback без зависимостей).
+  const [queueTarget, setQueueTarget] = useState(null);
+  const queueTargetRef = useRef(null);
+  const queueTargetGenRef = useRef(0);
+  const applyQueueTarget = target => {
+    queueTargetRef.current = target;
+    setQueueTarget(target);
+  };
+  const clearQueueTarget = () => applyQueueTarget(null);
   // ── Фильтры очереди: период публикации, поиск по наименованию и тексту, участник ЦК.
   // Общие для трёх вкладок и переживающие «Историю». ref — источник для loadQueue
   // (useCallback без зависимостей), state — для отрисовки панели. participant —
@@ -714,22 +727,50 @@ function LoopholeApp() {
   const [queueParticipantQuery, setQueueParticipantQuery] = useState("");
   const [queueParticipantIndex, setQueueParticipantIndex] = useState(0);
   // «Текст» — живой поиск: контролируемое поле; от трёх символов фильтр применяется
-  // через 350 мс после ввода (антидребезг только при наборе — DESIGN.md §7).
+  // через 350 мс после ввода (антидребезг только при наборе — DESIGN.md §7). Таймер
+  // отменяемый, с поколением: сброс, снятие чипа и внешняя синхронизация поля очищают
+  // его и синхронно сбрасывают draft — устаревший ввод не применяется повторно и не
+  // возвращает прежний q_text после сброса.
   const [queueTextDraft, setQueueTextDraft] = useState("");
+  const queueTextTimerRef = useRef(null);
+  const queueTextGenRef = useRef(0);
+  const cancelQueueTextSearch = draft => {
+    if (queueTextTimerRef.current) {
+      clearTimeout(queueTextTimerRef.current);
+      queueTextTimerRef.current = null;
+    }
+    queueTextGenRef.current += 1;
+    if (draft !== undefined) setQueueTextDraft(draft);
+  };
   useEffect(() => {
     const typed = queueTextDraft.trim();
     const next = typed.length >= 3 ? typed : "";
     if (next === queueFilters.q_text) return undefined;
-    const timer = setTimeout(() => applyQueueFilters({
-      q_text: next
-    }), 350);
-    return () => clearTimeout(timer);
+    const generation = ++queueTextGenRef.current;
+    const timer = setTimeout(() => {
+      queueTextTimerRef.current = null;
+      // Поколение сменилось (сброс, чип, новый ввод) — устаревший ввод не применяется.
+      if (generation !== queueTextGenRef.current) return;
+      applyQueueFilters({
+        q_text: next
+      });
+    }, 350);
+    queueTextTimerRef.current = timer;
+    return () => {
+      clearTimeout(timer);
+      if (queueTextTimerRef.current === timer) queueTextTimerRef.current = null;
+    };
   }, [queueTextDraft]); // eslint-disable-line react-hooks/exhaustive-deps
-  // Поле следует за фильтром, когда тот изменился извне (сброс, чип), а не набором текста.
+  // Поле следует за фильтром, когда тот изменился извне (сброс, чип), а не набором текста:
+  // отложенный ввод отменяется, поле синхронно получает значение фильтра.
   useEffect(() => {
     const derived = queueTextDraft.trim().length >= 3 ? queueTextDraft.trim() : "";
-    if (derived !== queueFilters.q_text) setQueueTextDraft(queueFilters.q_text);
+    if (derived !== queueFilters.q_text) cancelQueueTextSearch(queueFilters.q_text);
   }, [queueFilters.q_text]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => () => {
+    // размонтирование: таймер живого поиска не должен сработать
+    if (queueTextTimerRef.current) clearTimeout(queueTextTimerRef.current);
+  }, []);
   const queueParticipantsAskedRef = useRef(false);
   // Поле следует за выбранным участником (сброс, чип, переключение режима, поздно пришедшее ФИО);
   // хук — в блоке хуков, до ранних return компонента.
@@ -1377,7 +1418,9 @@ function LoopholeApp() {
       }
       setQueueRecords(nextRecords);
       setQueueTotal(nextTotal);
-      setQueueSelectedId(prev => nextRecords.some(r => r.record_id === prev) ? prev : nextRecords[0] ? nextRecords[0].record_id : null);
+      // Явная цель «Решить в очереди» не подменяется: выбор остаётся на ней, даже если
+      // её нет на загруженной странице (карточку даёт ответ /records/{id}/content).
+      if (queueTargetRef.current) setQueueSelectedId(queueTargetRef.current.recordId);else setQueueSelectedId(prev => nextRecords.some(r => r.record_id === prev) ? prev : nextRecords[0] ? nextRecords[0].record_id : null);
     } catch (e) {
       if (requestGeneration !== queueRequestRef.current) return;
       // Сетевая/серверная ошибка — отдельная поверхность с «Повторить»,
@@ -1411,9 +1454,14 @@ function LoopholeApp() {
     resetQueuePage();
     loadQueue();
   };
-  const resetQueueFilters = () => applyQueueFilters({
-    ...QUEUE_FILTERS_EMPTY
-  });
+  // Сброс фильтров отменяет и отложенный живой поиск: иначе введённый, но ещё не
+  // применённый текст вернулся бы в фильтр после сброса.
+  const resetQueueFilters = () => {
+    cancelQueueTextSearch("");
+    applyQueueFilters({
+      ...QUEUE_FILTERS_EMPTY
+    });
+  };
   // Список участников ЦК для фильтра в read-only режимах: запрашивается один раз
   // за сессию; при сбое — пустой список, выбор «Все участники» остаётся, доступом
   // управляет ответ самой очереди.
@@ -1447,6 +1495,7 @@ function LoopholeApp() {
     queueSortRef.current = sort;
     if (!history) dropQueueParticipant();
     if (history) loadQueueParticipants();
+    clearQueueTarget();
     setQueueHistory(history);
     setQSort(sort);
     setQueueRecords([]);
@@ -1477,6 +1526,7 @@ function LoopholeApp() {
       if (rejected || queueFilterRef.current.history) loadQueueParticipants();else dropQueueParticipant(); // ожидающая вкладка — участник ЦК сбрасывается
       setQSort(rejected ? rejectedSortRef.current : queueSortRef.current);
       setQueueRejected(rejected);
+      clearQueueTarget(); // смена вкладки очищает явную цель из каталога
       setQueueRecords([]);
       setQueueTotal(0);
       setQueueSelectedId(null);
@@ -2419,7 +2469,7 @@ function LoopholeApp() {
     const value = String(name || "Без названия").trim() || "Без названия";
     return value.length <= 64 ? value : `${value.slice(0, 63)}…`;
   };
-  const queueSelected = queueRecords.find(r => r.record_id === queueSelectedId) || queueRecords[0] || null;
+  const queueSelected = queueTarget ? null : queueRecords.find(r => r.record_id === queueSelectedId) || queueRecords[0] || null;
   const phasePosition = phase ? PHASES.indexOf(phase) : -1;
   const researchProgress = phase === "done" ? 100 : phasePosition >= 0 ? Math.round((phasePosition + 1) / PHASES.length * 100) : 0;
   // Метки решений ЦК КС (loophole_verification_decision.decision) для карточки
@@ -2476,6 +2526,79 @@ function LoopholeApp() {
         error: String(e)
       }
     })));
+  };
+
+  // Явная цель «Решить в очереди»: карточку даёт GET /records/{id}/content (там есть
+  // awaiting и актуальные данные), поэтому цель не обязана быть на текущей странице
+  // очереди. Поздний ответ не активной уже цели игнорируется; 404, 401/403 и сетевая
+  // ошибка показывают своё состояние без подмены записи.
+  const loadQueueTarget = async target => {
+    try {
+      const r = await fetch(`${API}/records/${target.recordId}/content`);
+      const data = r.ok ? await r.json() : null;
+      if (queueTargetRef.current !== target) return;
+      if (r.status === 401 || r.status === 403) {
+        applyQueueTarget({
+          ...target,
+          status: "denied"
+        });
+        return;
+      }
+      if (r.status === 404) {
+        applyQueueTarget({
+          ...target,
+          status: "missing"
+        });
+        return;
+      }
+      if (!r.ok || !data) throw new Error("HTTP " + r.status);
+      setContentCache(prev => ({
+        ...prev,
+        [target.recordId]: {
+          loading: false,
+          data,
+          error: null
+        }
+      }));
+      applyQueueTarget({
+        ...target,
+        status: data.awaiting === true ? "ready" : "reviewed",
+        record: data
+      });
+    } catch (e) {
+      if (queueTargetRef.current === target) applyQueueTarget({
+        ...target,
+        status: "error"
+      });
+    }
+  };
+  // Перед отложенным сохранением цель проверяется повторно: запись могли решить в
+  // другом окне. Не ждёт решения — вердикт не отправляем.
+  const targetStillAwaiting = async recordId => {
+    try {
+      const r = await fetch(`${API}/records/${recordId}/content`);
+      if (!r.ok) return false;
+      const data = await r.json();
+      setContentCache(prev => ({
+        ...prev,
+        [recordId]: {
+          loading: false,
+          data,
+          error: null
+        }
+      }));
+      const target = queueTargetRef.current;
+      if (target && target.recordId === recordId) {
+        applyQueueTarget({
+          ...target,
+          status: data.awaiting === true ? "ready" : "reviewed",
+          record: data
+        });
+      }
+      return data.awaiting === true;
+    } catch (e) {
+      return false;
+    }
   };
 
   // Карточка очереди: при смене выбранной записи сбрасываем комментарий
@@ -2911,7 +3034,16 @@ function LoopholeApp() {
     setQueueSelectedId(null);
     loadQueue();
   };
-  const qSel = queueList.find(r => r.record_id === queueSelectedId) || queueList[0] || null;
+  // Явная цель: карточку даёт её собственная запись — строка страницы, а вне страницы
+  // ответ /records/{id}/content; copy_ids общего detail шире очереди и не используются.
+  // Пока цель не готова (загрузка, недоступна), qSel пуст: карточка и решение не могут
+  // ссылаться на другой ID.
+  const queueTargetRow = queueTarget && (queueTarget.status === "ready" || queueTarget.status === "reviewed") ? queueRecords.find(r => r.record_id === queueTarget.recordId) || (queueTarget.record ? {
+    record_id: queueTarget.recordId,
+    ...queueTarget.record,
+    copy_ids: []
+  } : null) : null;
+  const qSel = queueTarget ? queueTargetRow : queueList.find(r => r.record_id === queueSelectedId) || queueList[0] || null;
   useEffect(() => {
     if (qSel && qSel.record_id !== queueSelectedId) setQueueSelectedId(qSel.record_id);
   }, [qSel && qSel.record_id]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -2959,8 +3091,10 @@ function LoopholeApp() {
     };
   }, []);
 
-  // Копии записи, которые ещё ждут решения в очереди.
-  const queueCopies = rec => queueReadOnly ? [] : (rec.copy_ids || []).filter(id => queueRecords.some(q => q.record_id === id) && !hiddenQueueIds.has(id));
+  // Копии записи, которые ещё ждут решения в очереди. copy_ids сервер считает по всему
+  // отфильтрованному срезу до limit/offset, поэтому копия с другой страницы входит в
+  // связи и не отбрасывается по текущей странице; скрыты только записи с отложенным решением.
+  const queueCopies = rec => queueReadOnly ? [] : (rec.copy_ids || []).filter(id => !hiddenQueueIds.has(id));
   const saveDecision = () => {
     const rec = qSel;
     if (!rec || !canMarkVerdict || queueReadOnly) return;
@@ -2979,11 +3113,14 @@ function LoopholeApp() {
     commitPending();
     // Точные копии в очереди решаются вместе с записью, если эксперт не снял галочку.
     const copies = d.applyCopies === false ? [] : queueCopies(rec);
+    // target — решение идёт по явной цели из каталога: перед отправкой она проверяется повторно.
+    const target = queueTarget && queueTarget.recordId === rec.record_id && queueTarget.status === "ready";
     const payload = {
       id: rec.record_id,
       ids: [rec.record_id, ...copies],
       cls: d.cls,
-      comment
+      comment,
+      target
     };
     const i = queueList.findIndex(r => r.record_id === rec.record_id);
     const rest = queueList.filter(r => !payload.ids.includes(r.record_id));
@@ -3003,12 +3140,19 @@ function LoopholeApp() {
       return copy;
     });
     const commit = async () => {
+      if (payload.target && !(await targetStillAwaiting(payload.id))) {
+        // Запись уже решили: вердикт не отправляем, карточка цели показывает «Проверено».
+        restore();
+        loadQueue();
+        return;
+      }
       const ok = await markVerdict(payload.ids, payload.cls, payload.comment, {
         quiet: true,
         source: "queue"
       });
       if (ok) {
         setReviewedCount(n => n + 1);
+        if (payload.target) clearQueueTarget();
         loadQueue();
         loadSummary();
         // Решение из очереди меняет выборку «Базы» — перечитываем её с первой страницы.
@@ -3051,6 +3195,7 @@ function LoopholeApp() {
     const i = queueList.findIndex(r => r.record_id === qSel.record_id);
     const next = queueList[Math.max(0, Math.min(queueList.length - 1, i + delta))];
     if (next) {
+      clearQueueTarget();
       setQueueSelectedId(next.record_id);
       const node = document.getElementById(`lp-qi-${next.record_id}`);
       if (node) node.scrollIntoView({
@@ -3679,6 +3824,16 @@ function LoopholeApp() {
         queueFilterRef.current.history = false;
         setQueueHistory(false);
         openContext(kind === "fraud_scheme" ? "queue_schemes" : "queue");
+        // Цель фиксируется после openContext (смена вкладки цель очищает):
+        // запись не подменяется первой записью страницы, даже если её
+        // нет в текущей выборке очереди.
+        applyQueueTarget({
+          recordId: r.record_id,
+          generation: ++queueTargetGenRef.current,
+          status: "loading",
+          record: null
+        });
+        loadQueueTarget(queueTargetRef.current);
         setQueueSelectedId(r.record_id);
         setQOpen(true);
         decExpandRef.current = {
@@ -4200,12 +4355,16 @@ function LoopholeApp() {
   if (queueFilters.participant) {
     queueFilterChips.push(["participant", queueFilters.participant === "anonymous" ? "Без авторизации" : queueFilters.participant]);
   }
-  const dropQueueFilter = key => key === "period" ? applyQueueFilters({
-    period_from: "",
-    period_to: ""
-  }) : applyQueueFilters({
-    [key]: ""
-  });
+  // Снятие чипа «Текст» тоже отменяет отложенный ввод.
+  const dropQueueFilter = key => {
+    if (key === "q_text") cancelQueueTextSearch("");
+    return key === "period" ? applyQueueFilters({
+      period_from: "",
+      period_to: ""
+    }) : applyQueueFilters({
+      [key]: ""
+    });
+  };
   // Сортировка по дате публикации — отдельная иконка в панели (вместо системного списка):
   // клик перебирает pub_new → pub_old → порядок режима; выбор в «Порядке» её снимает.
   const pubSort = qSort === "pub_new" || qSort === "pub_old" ? qSort : null;
@@ -4358,6 +4517,65 @@ function LoopholeApp() {
     className: "lp-btn-text",
     onClick: resetQueueFilters
   }, "\u0421\u0431\u0440\u043E\u0441\u0438\u0442\u044C \u0444\u0438\u043B\u044C\u0442\u0440\u044B")));
+
+  // Состояния явной цели, пока её карточка недоступна: загрузка, запись удалена, отказ
+  // в доступе, сетевая ошибка (проверенная запись показывает карточку qSel без формы).
+  // Без подмены другой записью и без формы решения.
+  const queueTargetState = queueTarget && (queueTarget.status === "loading" ? /*#__PURE__*/React.createElement("div", {
+    className: "lp-state",
+    role: "status"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "lp-state-ic"
+  }, /*#__PURE__*/React.createElement(Icon, {
+    name: "clock",
+    size: 20
+  })), /*#__PURE__*/React.createElement("p", {
+    className: "lp-state-t"
+  }, "\u0417\u0430\u0433\u0440\u0443\u0436\u0430\u0435\u043C \u0437\u0430\u043F\u0438\u0441\u044C\u2026")) : queueTarget.status === "missing" ? /*#__PURE__*/React.createElement("div", {
+    className: "lp-state"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "lp-state-ic"
+  }, /*#__PURE__*/React.createElement(Icon, {
+    name: "search",
+    size: 20
+  })), /*#__PURE__*/React.createElement("p", {
+    className: "lp-state-t"
+  }, "\u0417\u0430\u043F\u0438\u0441\u044C \u043D\u0435 \u043D\u0430\u0439\u0434\u0435\u043D\u0430"), /*#__PURE__*/React.createElement("p", {
+    className: "lp-state-x"
+  }, "\u041E\u043D\u0430 \u0443\u0434\u0430\u043B\u0435\u043D\u0430 \u0438\u043B\u0438 \u0435\u0449\u0451 \u043D\u0435 \u043F\u043E\u043F\u0430\u043B\u0430 \u0432 \u0431\u0430\u0437\u0443. \u0412\u044B\u0431\u0435\u0440\u0438\u0442\u0435 \u0434\u0440\u0443\u0433\u0443\u044E \u0437\u0430\u043F\u0438\u0441\u044C \u0432 \u043E\u0447\u0435\u0440\u0435\u0434\u0438.")) : queueTarget.status === "denied" ? /*#__PURE__*/React.createElement("div", {
+    className: "lp-state"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "lp-state-ic"
+  }, /*#__PURE__*/React.createElement(Icon, {
+    name: "shield",
+    size: 20
+  })), /*#__PURE__*/React.createElement("p", {
+    className: "lp-state-t"
+  }, "\u041D\u0435\u0442 \u0434\u043E\u0441\u0442\u0443\u043F\u0430 \u043A \u0437\u0430\u043F\u0438\u0441\u0438"), /*#__PURE__*/React.createElement("p", {
+    className: "lp-state-x"
+  }, "\u0420\u043E\u043B\u044C \u044D\u043A\u0441\u043F\u0435\u0440\u0442\u0430 \u0426\u041A \u041A\u0421 \u043D\u0435 \u043D\u0430\u0437\u043D\u0430\u0447\u0430\u043D\u0430 \u0438\u043B\u0438 \u043E\u0442\u043E\u0437\u0432\u0430\u043D\u0430.")) : queueTarget.status === "error" ? /*#__PURE__*/React.createElement("div", {
+    className: "lp-state",
+    role: "alert"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "lp-state-ic lp-state-ic-err"
+  }, /*#__PURE__*/React.createElement(Icon, {
+    name: "alert",
+    size: 20
+  })), /*#__PURE__*/React.createElement("p", {
+    className: "lp-state-t"
+  }, "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0437\u0430\u0433\u0440\u0443\u0437\u0438\u0442\u044C \u0437\u0430\u043F\u0438\u0441\u044C"), /*#__PURE__*/React.createElement("div", {
+    className: "lp-state-a"
+  }, /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "lp-btn lp-btn-primary",
+    onClick: () => {
+      applyQueueTarget({
+        ...queueTarget,
+        status: "loading"
+      });
+      loadQueueTarget(queueTargetRef.current);
+    }
+  }, "\u041F\u043E\u0432\u0442\u043E\u0440\u0438\u0442\u044C"))) : null);
   const queuePanel = /*#__PURE__*/React.createElement("section", {
     className: "lp-panel",
     id: `lp-panel-${view}`,
@@ -4382,7 +4600,7 @@ function LoopholeApp() {
     type: "button",
     className: "lp-btn",
     onClick: () => setView("catalog")
-  }, "\u0412\u0435\u0440\u043D\u0443\u0442\u044C\u0441\u044F \u043A \u0431\u0430\u0437\u0435")))) : queueLoading && !queueRecords.length ? /*#__PURE__*/React.createElement("section", {
+  }, "\u0412\u0435\u0440\u043D\u0443\u0442\u044C\u0441\u044F \u043A \u0431\u0430\u0437\u0435")))) : queueLoading && !queueRecords.length && !queueTarget ? /*#__PURE__*/React.createElement("section", {
     className: "lp-card"
   }, /*#__PURE__*/React.createElement("div", {
     className: "lp-skeleton-list"
@@ -4411,7 +4629,7 @@ function LoopholeApp() {
     type: "button",
     className: "lp-btn lp-btn-primary",
     onClick: loadQueue
-  }, "\u041F\u043E\u0432\u0442\u043E\u0440\u0438\u0442\u044C")))) : !queueList.length ? /*#__PURE__*/React.createElement("section", {
+  }, "\u041F\u043E\u0432\u0442\u043E\u0440\u0438\u0442\u044C")))) : !queueList.length && !queueTarget ? /*#__PURE__*/React.createElement("section", {
     className: "lp-card"
   }, /*#__PURE__*/React.createElement("div", {
     className: "lp-state"
@@ -4473,6 +4691,7 @@ function LoopholeApp() {
       className: "lp-qi" + (active ? " lp-qi-on" : ""),
       "aria-current": active ? "true" : undefined,
       onClick: () => {
+        clearQueueTarget();
         setQueueSelectedId(r.record_id);
         setQOpen(true);
         showReader(qCardRef);
@@ -4488,7 +4707,13 @@ function LoopholeApp() {
     }, pctOf(r.verdict_confidence), "%"), !queueReadOnly && r.summary_doubt && /*#__PURE__*/React.createElement("span", {
       className: "lp-doubt"
     }, "\u0441\u043E\u043C\u043D\u0435\u043D\u0438\u0435"), copiesHere > 0 && /*#__PURE__*/React.createElement("span", null, "+", fmtInt(copiesHere), " ", lpPlural(copiesHere, "копия", "копии", "копий"))));
-  }), queuePages > 1 && /*#__PURE__*/React.createElement("nav", {
+  }), !queueList.length && /*#__PURE__*/React.createElement("div", {
+    className: "lp-state"
+  }, /*#__PURE__*/React.createElement("p", {
+    className: "lp-state-t"
+  }, "\u041F\u043E \u0437\u0430\u0434\u0430\u043D\u043D\u044B\u043C \u0444\u0438\u043B\u044C\u0442\u0440\u0430\u043C \u0437\u0430\u043F\u0438\u0441\u0435\u0439 \u043D\u0435\u0442"), /*#__PURE__*/React.createElement("p", {
+    className: "lp-state-x"
+  }, "\u041E\u0442\u043A\u0440\u044B\u0442\u0430 \u0437\u0430\u043F\u0438\u0441\u044C, \u0432\u044B\u0431\u0440\u0430\u043D\u043D\u0430\u044F \u0432 \u0431\u0430\u0437\u0435.")), queuePages > 1 && /*#__PURE__*/React.createElement("nav", {
     className: "lp-qpager",
     "aria-label": "\u0421\u0442\u0440\u0430\u043D\u0438\u0446\u044B \u043E\u0447\u0435\u0440\u0435\u0434\u0438"
   }, /*#__PURE__*/React.createElement("button", {
@@ -4504,16 +4729,29 @@ function LoopholeApp() {
     className: "lp-btn",
     disabled: queueLoading || queuePage >= queuePages - 1,
     onClick: () => goQueuePage(queuePage + 1)
-  }, "\u0414\u0430\u043B\u0435\u0435"))), qSel && /*#__PURE__*/React.createElement("section", {
+  }, "\u0414\u0430\u043B\u0435\u0435"))), qSel ? /*#__PURE__*/React.createElement("section", {
     className: "lp-card lp-qcard",
     ref: qCardRef,
     "aria-label": queueRejected ? "Отклонённая запись" : queueHistory ? "Проверенная запись" : "Карточка проверки",
     "aria-live": "polite"
-  }, readerHead(qSel, queueList, "queue"), recordBody(qSel, "queue"), !queueReadOnly && canMarkVerdict ? decisionPanel(qSel) : !canMarkVerdict ? /*#__PURE__*/React.createElement("div", {
+  }, readerHead(qSel, queueList, "queue"), recordBody(qSel, "queue"), !queueReadOnly && canMarkVerdict && (!queueTarget || queueTarget.status === "ready") ? decisionPanel(qSel) : !canMarkVerdict ? /*#__PURE__*/React.createElement("div", {
     className: "lp-dec"
   }, /*#__PURE__*/React.createElement("p", {
     className: "lp-dhint"
-  }, "\u0420\u0435\u0448\u0435\u043D\u0438\u0435 \u0432\u044B\u043D\u043E\u0441\u0438\u0442 \u044D\u043A\u0441\u043F\u0435\u0440\u0442 \u0426\u041A \u041A\u0421.")) : null)));
+  }, "\u0420\u0435\u0448\u0435\u043D\u0438\u0435 \u0432\u044B\u043D\u043E\u0441\u0438\u0442 \u044D\u043A\u0441\u043F\u0435\u0440\u0442 \u0426\u041A \u041A\u0421.")) : null) : queueTarget ? /*#__PURE__*/React.createElement("section", {
+    className: "lp-card lp-qcard",
+    "aria-label": "\u0417\u0430\u043F\u0438\u0441\u044C \u0438\u0437 \u0431\u0430\u0437\u044B",
+    "aria-live": "polite"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "lp-rd-head"
+  }, /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "lp-btn lp-btn-sm lp-rd-back",
+    onClick: () => setQOpen(false)
+  }, /*#__PURE__*/React.createElement(Icon, {
+    name: "left",
+    size: 14
+  }), "\u041E\u0447\u0435\u0440\u0435\u0434\u044C")), queueTargetState) : null));
 
   // ── Исследование ───────────────────────────────────────────────────────────
   const SUGGESTIONS = ["Схемы с оплатой по QR-коду в СБП", "Как обходят лимиты на снятие наличных", "Лазейки в бонусах за приглашение друзей", "Уязвимости в кэшбэке за оплату ЖКУ"];

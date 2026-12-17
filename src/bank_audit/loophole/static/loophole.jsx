@@ -575,6 +575,16 @@ function LoopholeApp() {
   // refs — потому что loadQueue (useCallback без зависимостей) не видит актуального view.
   const queueFilterRef = useRef({classification: "vulnerability", history: false, rejected: false});
   const queueRequestRef = useRef(0);
+  // ── Явная цель «Решить в очереди» из каталога: {recordId, generation, status, record}.
+  // Пока цель активна, карточка и решение относятся только к ней — первая запись
+  // страницы её не подменяет. status: loading | ready | reviewed | missing | denied |
+  // error. Ручной выбор записи списка, смена вкладки или режима и сохранённое решение
+  // цель очищают; ref — для loadQueue (useCallback без зависимостей).
+  const [queueTarget, setQueueTarget] = useState(null);
+  const queueTargetRef = useRef(null);
+  const queueTargetGenRef = useRef(0);
+  const applyQueueTarget = (target) => { queueTargetRef.current = target; setQueueTarget(target); };
+  const clearQueueTarget = () => applyQueueTarget(null);
   // ── Фильтры очереди: период публикации, поиск по наименованию и тексту, участник ЦК.
   // Общие для трёх вкладок и переживающие «Историю». ref — источник для loadQueue
   // (useCallback без зависимостей), state — для отрисовки панели. participant —
@@ -592,20 +602,44 @@ function LoopholeApp() {
   const [queueParticipantQuery, setQueueParticipantQuery] = useState("");
   const [queueParticipantIndex, setQueueParticipantIndex] = useState(0);
   // «Текст» — живой поиск: контролируемое поле; от трёх символов фильтр применяется
-  // через 350 мс после ввода (антидребезг только при наборе — DESIGN.md §7).
+  // через 350 мс после ввода (антидребезг только при наборе — DESIGN.md §7). Таймер
+  // отменяемый, с поколением: сброс, снятие чипа и внешняя синхронизация поля очищают
+  // его и синхронно сбрасывают draft — устаревший ввод не применяется повторно и не
+  // возвращает прежний q_text после сброса.
   const [queueTextDraft, setQueueTextDraft] = useState("");
+  const queueTextTimerRef = useRef(null);
+  const queueTextGenRef = useRef(0);
+  const cancelQueueTextSearch = (draft) => {
+    if (queueTextTimerRef.current) { clearTimeout(queueTextTimerRef.current); queueTextTimerRef.current = null; }
+    queueTextGenRef.current += 1;
+    if (draft !== undefined) setQueueTextDraft(draft);
+  };
   useEffect(() => {
     const typed = queueTextDraft.trim();
     const next = typed.length >= 3 ? typed : "";
     if (next === queueFilters.q_text) return undefined;
-    const timer = setTimeout(() => applyQueueFilters({q_text: next}), 350);
-    return () => clearTimeout(timer);
+    const generation = ++queueTextGenRef.current;
+    const timer = setTimeout(() => {
+      queueTextTimerRef.current = null;
+      // Поколение сменилось (сброс, чип, новый ввод) — устаревший ввод не применяется.
+      if (generation !== queueTextGenRef.current) return;
+      applyQueueFilters({q_text: next});
+    }, 350);
+    queueTextTimerRef.current = timer;
+    return () => {
+      clearTimeout(timer);
+      if (queueTextTimerRef.current === timer) queueTextTimerRef.current = null;
+    };
   }, [queueTextDraft]); // eslint-disable-line react-hooks/exhaustive-deps
-  // Поле следует за фильтром, когда тот изменился извне (сброс, чип), а не набором текста.
+  // Поле следует за фильтром, когда тот изменился извне (сброс, чип), а не набором текста:
+  // отложенный ввод отменяется, поле синхронно получает значение фильтра.
   useEffect(() => {
     const derived = queueTextDraft.trim().length >= 3 ? queueTextDraft.trim() : "";
-    if (derived !== queueFilters.q_text) setQueueTextDraft(queueFilters.q_text);
+    if (derived !== queueFilters.q_text) cancelQueueTextSearch(queueFilters.q_text);
   }, [queueFilters.q_text]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => () => {           // размонтирование: таймер живого поиска не должен сработать
+    if (queueTextTimerRef.current) clearTimeout(queueTextTimerRef.current);
+  }, []);
   const queueParticipantsAskedRef = useRef(false);
   // Поле следует за выбранным участником (сброс, чип, переключение режима, поздно пришедшее ФИО);
   // хук — в блоке хуков, до ранних return компонента.
@@ -1184,7 +1218,10 @@ function LoopholeApp() {
       }
       setQueueRecords(nextRecords);
       setQueueTotal(nextTotal);
-      setQueueSelectedId(prev => nextRecords.some(r => r.record_id === prev)
+      // Явная цель «Решить в очереди» не подменяется: выбор остаётся на ней, даже если
+      // её нет на загруженной странице (карточку даёт ответ /records/{id}/content).
+      if (queueTargetRef.current) setQueueSelectedId(queueTargetRef.current.recordId);
+      else setQueueSelectedId(prev => nextRecords.some(r => r.record_id === prev)
         ? prev
         : (nextRecords[0] ? nextRecords[0].record_id : null));
     } catch (e) {
@@ -1214,7 +1251,9 @@ function LoopholeApp() {
     resetQueuePage();
     loadQueue();
   };
-  const resetQueueFilters = () => applyQueueFilters({...QUEUE_FILTERS_EMPTY});
+  // Сброс фильтров отменяет и отложенный живой поиск: иначе введённый, но ещё не
+  // применённый текст вернулся бы в фильтр после сброса.
+  const resetQueueFilters = () => { cancelQueueTextSearch(""); applyQueueFilters({...QUEUE_FILTERS_EMPTY}); };
   // Список участников ЦК для фильтра в read-only режимах: запрашивается один раз
   // за сессию; при сбое — пустой список, выбор «Все участники» остаётся, доступом
   // управляет ответ самой очереди.
@@ -1246,6 +1285,7 @@ function LoopholeApp() {
     queueSortRef.current = sort;
     if (!history) dropQueueParticipant();
     if (history) loadQueueParticipants();
+    clearQueueTarget();
     setQueueHistory(history);
     setQSort(sort);
     setQueueRecords([]);
@@ -1280,6 +1320,7 @@ function LoopholeApp() {
       else dropQueueParticipant();            // ожидающая вкладка — участник ЦК сбрасывается
       setQSort(rejected ? rejectedSortRef.current : queueSortRef.current);
       setQueueRejected(rejected);
+      clearQueueTarget();            // смена вкладки очищает явную цель из каталога
       setQueueRecords([]);
       setQueueTotal(0);
       setQueueSelectedId(null);
@@ -2140,7 +2181,7 @@ function LoopholeApp() {
     const value = String(name || "Без названия").trim() || "Без названия";
     return value.length <= 64 ? value : `${value.slice(0, 63)}…`;
   };
-  const queueSelected = queueRecords.find(r => r.record_id === queueSelectedId)
+  const queueSelected = queueTarget ? null : queueRecords.find(r => r.record_id === queueSelectedId)
     || queueRecords[0]
     || null;
   const phasePosition = phase ? PHASES.indexOf(phase) : -1;
@@ -2187,6 +2228,42 @@ function LoopholeApp() {
       .then(r => r.ok ? r.json() : Promise.reject(new Error("HTTP " + r.status)))
       .then(data => setContentCache(prev => ({...prev, [id]: {loading: false, data, error: null}})))
       .catch(e => setContentCache(prev => ({...prev, [id]: {loading: false, data: null, error: String(e)}})));
+  };
+
+  // Явная цель «Решить в очереди»: карточку даёт GET /records/{id}/content (там есть
+  // awaiting и актуальные данные), поэтому цель не обязана быть на текущей странице
+  // очереди. Поздний ответ не активной уже цели игнорируется; 404, 401/403 и сетевая
+  // ошибка показывают своё состояние без подмены записи.
+  const loadQueueTarget = async (target) => {
+    try {
+      const r = await fetch(`${API}/records/${target.recordId}/content`);
+      const data = r.ok ? await r.json() : null;
+      if (queueTargetRef.current !== target) return;
+      if (r.status === 401 || r.status === 403) { applyQueueTarget({...target, status: "denied"}); return; }
+      if (r.status === 404) { applyQueueTarget({...target, status: "missing"}); return; }
+      if (!r.ok || !data) throw new Error("HTTP " + r.status);
+      setContentCache(prev => ({...prev, [target.recordId]: {loading: false, data, error: null}}));
+      applyQueueTarget({...target, status: data.awaiting === true ? "ready" : "reviewed", record: data});
+    } catch (e) {
+      if (queueTargetRef.current === target) applyQueueTarget({...target, status: "error"});
+    }
+  };
+  // Перед отложенным сохранением цель проверяется повторно: запись могли решить в
+  // другом окне. Не ждёт решения — вердикт не отправляем.
+  const targetStillAwaiting = async (recordId) => {
+    try {
+      const r = await fetch(`${API}/records/${recordId}/content`);
+      if (!r.ok) return false;
+      const data = await r.json();
+      setContentCache(prev => ({...prev, [recordId]: {loading: false, data, error: null}}));
+      const target = queueTargetRef.current;
+      if (target && target.recordId === recordId) {
+        applyQueueTarget({...target, status: data.awaiting === true ? "ready" : "reviewed", record: data});
+      }
+      return data.awaiting === true;
+    } catch (e) {
+      return false;
+    }
   };
 
   // Карточка очереди: при смене выбранной записи сбрасываем комментарий
@@ -2546,7 +2623,16 @@ function LoopholeApp() {
     setQueueSelectedId(null);
     loadQueue();
   };
-  const qSel = queueList.find(r => r.record_id === queueSelectedId) || queueList[0] || null;
+  // Явная цель: карточку даёт её собственная запись — строка страницы, а вне страницы
+  // ответ /records/{id}/content; copy_ids общего detail шире очереди и не используются.
+  // Пока цель не готова (загрузка, недоступна), qSel пуст: карточка и решение не могут
+  // ссылаться на другой ID.
+  const queueTargetRow = queueTarget && (queueTarget.status === "ready" || queueTarget.status === "reviewed")
+    ? (queueRecords.find(r => r.record_id === queueTarget.recordId)
+       || (queueTarget.record ? {record_id: queueTarget.recordId, ...queueTarget.record, copy_ids: []} : null))
+    : null;
+  const qSel = queueTarget ? queueTargetRow
+    : (queueList.find(r => r.record_id === queueSelectedId) || queueList[0] || null);
   useEffect(() => {
     if (qSel && qSel.record_id !== queueSelectedId) setQueueSelectedId(qSel.record_id);
   }, [qSel && qSel.record_id]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -2578,9 +2664,10 @@ function LoopholeApp() {
     return () => { window.removeEventListener("pagehide", flush); flush(); };
   }, []);
 
-  // Копии записи, которые ещё ждут решения в очереди.
-  const queueCopies = (rec) => queueReadOnly ? [] : (rec.copy_ids || []).filter(id =>
-    queueRecords.some(q => q.record_id === id) && !hiddenQueueIds.has(id));
+  // Копии записи, которые ещё ждут решения в очереди. copy_ids сервер считает по всему
+  // отфильтрованному срезу до limit/offset, поэтому копия с другой страницы входит в
+  // связи и не отбрасывается по текущей странице; скрыты только записи с отложенным решением.
+  const queueCopies = (rec) => queueReadOnly ? [] : (rec.copy_ids || []).filter(id => !hiddenQueueIds.has(id));
 
   const saveDecision = () => {
     const rec = qSel;
@@ -2596,7 +2683,9 @@ function LoopholeApp() {
     commitPending();
     // Точные копии в очереди решаются вместе с записью, если эксперт не снял галочку.
     const copies = d.applyCopies === false ? [] : queueCopies(rec);
-    const payload = {id: rec.record_id, ids: [rec.record_id, ...copies], cls: d.cls, comment};
+    // target — решение идёт по явной цели из каталога: перед отправкой она проверяется повторно.
+    const target = queueTarget && queueTarget.recordId === rec.record_id && queueTarget.status === "ready";
+    const payload = {id: rec.record_id, ids: [rec.record_id, ...copies], cls: d.cls, comment, target};
     const i = queueList.findIndex(r => r.record_id === rec.record_id);
     const rest = queueList.filter(r => !payload.ids.includes(r.record_id));
     const next = rest.find((r, k) => queueList.indexOf(r) > i) || rest[rest.length - 1] || null;
@@ -2607,9 +2696,16 @@ function LoopholeApp() {
       const copy = new Set(prev); payload.ids.forEach(id => copy.delete(id)); return copy;
     });
     const commit = async () => {
+      if (payload.target && !(await targetStillAwaiting(payload.id))) {
+        // Запись уже решили: вердикт не отправляем, карточка цели показывает «Проверено».
+        restore();
+        loadQueue();
+        return;
+      }
       const ok = await markVerdict(payload.ids, payload.cls, payload.comment, {quiet: true, source: "queue"});
       if (ok) {
         setReviewedCount(n => n + 1);
+        if (payload.target) clearQueueTarget();
         loadQueue();
         loadSummary();
         // Решение из очереди меняет выборку «Базы» — перечитываем её с первой страницы.
@@ -2644,6 +2740,7 @@ function LoopholeApp() {
     const i = queueList.findIndex(r => r.record_id === qSel.record_id);
     const next = queueList[Math.max(0, Math.min(queueList.length - 1, i + delta))];
     if (next) {
+      clearQueueTarget();
       setQueueSelectedId(next.record_id);
       const node = document.getElementById(`lp-qi-${next.record_id}`);
       if (node) node.scrollIntoView({block: "nearest"});
@@ -3098,6 +3195,12 @@ function LoopholeApp() {
                                    queueFilterRef.current.history = false;
                                    setQueueHistory(false);
                                    openContext(kind === "fraud_scheme" ? "queue_schemes" : "queue");
+                                   // Цель фиксируется после openContext (смена вкладки цель очищает):
+                                   // запись не подменяется первой записью страницы, даже если её
+                                   // нет в текущей выборке очереди.
+                                   applyQueueTarget({recordId: r.record_id, generation: ++queueTargetGenRef.current,
+                                                     status: "loading", record: null});
+                                   loadQueueTarget(queueTargetRef.current);
                                    setQueueSelectedId(r.record_id); setQOpen(true);
                                    decExpandRef.current = {focus: false}; setDecChoice(false); }}>
               Решить в очереди<Icon name="right" size={14} /></button>}
@@ -3480,9 +3583,13 @@ function LoopholeApp() {
   if (queueFilters.participant) {
     queueFilterChips.push(["participant", queueFilters.participant === "anonymous" ? "Без авторизации" : queueFilters.participant]);
   }
-  const dropQueueFilter = (key) => key === "period"
-    ? applyQueueFilters({period_from: "", period_to: ""})
-    : applyQueueFilters({[key]: ""});
+  // Снятие чипа «Текст» тоже отменяет отложенный ввод.
+  const dropQueueFilter = (key) => {
+    if (key === "q_text") cancelQueueTextSearch("");
+    return key === "period"
+      ? applyQueueFilters({period_from: "", period_to: ""})
+      : applyQueueFilters({[key]: ""});
+  };
   // Сортировка по дате публикации — отдельная иконка в панели (вместо системного списка):
   // клик перебирает pub_new → pub_old → порядок режима; выбор в «Порядке» её снимает.
   const pubSort = qSort === "pub_new" || qSort === "pub_old" ? qSort : null;
@@ -3585,6 +3692,28 @@ function LoopholeApp() {
     </div>
   );
 
+  // Состояния явной цели, пока её карточка недоступна: загрузка, запись удалена, отказ
+  // в доступе, сетевая ошибка (проверенная запись показывает карточку qSel без формы).
+  // Без подмены другой записью и без формы решения.
+  const queueTargetState = queueTarget && (
+    queueTarget.status === "loading" ? (
+      <div className="lp-state" role="status"><div className="lp-state-ic"><Icon name="clock" size={20} /></div>
+        <p className="lp-state-t">Загружаем запись…</p></div>
+    ) : queueTarget.status === "missing" ? (
+      <div className="lp-state"><div className="lp-state-ic"><Icon name="search" size={20} /></div>
+        <p className="lp-state-t">Запись не найдена</p>
+        <p className="lp-state-x">Она удалена или ещё не попала в базу. Выберите другую запись в очереди.</p></div>
+    ) : queueTarget.status === "denied" ? (
+      <div className="lp-state"><div className="lp-state-ic"><Icon name="shield" size={20} /></div>
+        <p className="lp-state-t">Нет доступа к записи</p>
+        <p className="lp-state-x">Роль эксперта ЦК КС не назначана или отозвана.</p></div>
+    ) : queueTarget.status === "error" ? (
+      <div className="lp-state" role="alert"><div className="lp-state-ic lp-state-ic-err"><Icon name="alert" size={20} /></div>
+        <p className="lp-state-t">Не удалось загрузить запись</p>
+        <div className="lp-state-a"><button type="button" className="lp-btn lp-btn-primary"
+                                           onClick={() => { applyQueueTarget({...queueTarget, status: "loading"}); loadQueueTarget(queueTargetRef.current); }}>Повторить</button></div></div>
+    ) : null
+  );
   const queuePanel = (
     <section className="lp-panel" id={`lp-panel-${view}`} role="tabpanel" aria-labelledby={`lp-tab-${view}`}>
       {!queueDenied && queueFilterPanel}
@@ -3595,7 +3724,7 @@ function LoopholeApp() {
           <p className="lp-state-x">Роль эксперта ЦК КС не назначена или отозвана.</p>
           <div className="lp-state-a"><button type="button" className="lp-btn" onClick={() => setView("catalog")}>Вернуться к базе</button></div>
         </div></section>
-      ) : queueLoading && !queueRecords.length ? (
+      ) : queueLoading && !queueRecords.length && !queueTarget ? (
         <section className="lp-card"><div className="lp-skeleton-list">{[0, 1, 2].map(i => (
           <div key={i} className="lp-sk-row"><span className="lp-sk lp-sk-80"></span><span className="lp-sk lp-sk-60"></span></div>))}</div></section>
       ) : queueError ? (
@@ -3605,7 +3734,7 @@ function LoopholeApp() {
             : queueHistory ? "Не удалось загрузить историю проверки" : "Не удалось загрузить очередь верификации"}</p>
           <div className="lp-state-a"><button type="button" className="lp-btn lp-btn-primary" onClick={loadQueue}>Повторить</button></div>
         </div></section>
-      ) : !queueList.length ? (
+      ) : !queueList.length && !queueTarget ? (
         <section className="lp-card"><div className="lp-state">
           {/* При активных фильтрах пустая выборка — «ничего не найдено», а не «разобрана». */}
           <div className={"lp-state-ic" + (queueReadOnly || queueFiltersActive ? "" : " lp-state-ic-ok")}>
@@ -3656,7 +3785,7 @@ function LoopholeApp() {
               return (
                 <button key={r.record_id} id={`lp-qi-${r.record_id}`} type="button"
                         className={"lp-qi" + (active ? " lp-qi-on" : "")} aria-current={active ? "true" : undefined}
-                        onClick={() => { setQueueSelectedId(r.record_id); setQOpen(true); showReader(qCardRef); }}>
+                        onClick={() => { clearQueueTarget(); setQueueSelectedId(r.record_id); setQOpen(true); showReader(qCardRef); }}>
                   <span className="lp-qi-t">{r.headline || r.title || r.snippet || "Без заголовка"}</span>
                   <span className="lp-qi-m">{meta || "банк и дата не указаны"}
                     <KindBadge kind={recordKind(r)} />
@@ -3667,6 +3796,12 @@ function LoopholeApp() {
                 </button>
               );
             })}
+            {!queueList.length && (
+              <div className="lp-state">
+                <p className="lp-state-t">По заданным фильтрам записей нет</p>
+                <p className="lp-state-x">Открыта запись, выбранная в базе.</p>
+              </div>
+            )}
             {queuePages > 1 && (
               <nav className="lp-qpager" aria-label="Страницы очереди">
                 <button type="button" className="lp-btn" disabled={queueLoading || queuePage === 0}
@@ -3678,15 +3813,26 @@ function LoopholeApp() {
               </nav>
             )}
           </section>
-          {qSel && <section className="lp-card lp-qcard" ref={qCardRef}
+          {qSel ? <section className="lp-card lp-qcard" ref={qCardRef}
                             aria-label={queueRejected ? "Отклонённая запись" : queueHistory ? "Проверенная запись" : "Карточка проверки"} aria-live="polite">
             {readerHead(qSel, queueList, "queue")}
             {recordBody(qSel, "queue")}
             {/* Только чтение: без формы решения; «Скорректировать вердикт» — в recordBody
-                при canMarkVerdict. Без права менять вердикт — пояснение, кто решает. */}
-            {!queueReadOnly && canMarkVerdict ? decisionPanel(qSel)
+                при canMarkVerdict. Без права менять вердикт — пояснение, кто решает.
+                Явная цель, ещё не подтверждённая как ожидающая, форму решения не даёт. */}
+            {!queueReadOnly && canMarkVerdict && (!queueTarget || queueTarget.status === "ready") ? decisionPanel(qSel)
               : !canMarkVerdict ? <div className="lp-dec"><p className="lp-dhint">Решение выносит эксперт ЦК КС.</p></div> : null}
-          </section>}
+          </section> : queueTarget ? (
+            <section className="lp-card lp-qcard" aria-label="Запись из базы" aria-live="polite">
+              {/* На узком экране карточка закрывает список: та же кнопка «Очередь», что в карточке записи. */}
+              <div className="lp-rd-head">
+                <button type="button" className="lp-btn lp-btn-sm lp-rd-back" onClick={() => setQOpen(false)}>
+                  <Icon name="left" size={14} />Очередь
+                </button>
+              </div>
+              {queueTargetState}
+            </section>
+          ) : null}
         </div>
       )}
     </section>
