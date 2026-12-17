@@ -406,10 +406,15 @@ _RECORD_TYPE_SQL = (
     "COALESCE(record.classification, CASE WHEN record.is_loophole = TRUE "
     "THEN 'vulnerability' WHEN record.is_loophole = FALSE THEN 'not_confirmed' END)"
 )
-# Ждёт решения эксперта — то же правило, что у list_verification_queue.
-_AWAITING_SQL = (
-    "(record.is_loophole = TRUE "
-    "AND (record.verdict_model IS NULL OR record.verdict_model <> 'manual'))"
+# Отклонено сотрудником ЦК КС — текущий ручной вердикт «не подтверждено»
+# (не «когда-либо отклонялась»): запись в очереди, пока последний ручной вердикт —
+# not_confirmed; после корректировки уходит в историю нового типа. Модельные
+# not_confirmed без участия человека сюда не входят. Тип записи выводится через
+# _RECORD_TYPE_SQL, поэтому legacy-строки без classification, но с is_loophole = FALSE
+# и ручным вердиктом тоже попадают в выборку. Используется выдачей, подсчётом total
+# и счётчиком сводки (catalog_summary) — как _AWAITING_SQL у действующей очереди.
+_REJECTED_SQL = (
+    f"({_RECORD_TYPE_SQL} = 'not_confirmed' AND record.verdict_model = 'manual')"
 )
 # Решение эксперта принято ручным вердиктом (POST /records/verdict).
 _REVIEWED_SQL = "(record.verdict_model = 'manual')"
@@ -424,6 +429,38 @@ _ANY_DECISION_SQL = (
     "JOIN loophole_verification_decision AS decision "
     "ON decision.snapshot_id = snapshot.snapshot_id "
     "WHERE verification_import.record_id = record.record_id)"
+)
+
+
+def _latest_snapshot_decision_sql(column: str) -> str:
+    """Скалярное значение последнего решения ЦК КС по снимку записи."""
+    return (
+        f"(SELECT decision.{column} FROM loophole_preliminary_import AS verification_import "
+        "JOIN loophole_research_candidate AS candidate "
+        "ON candidate.research_id = verification_import.research_id "
+        "AND candidate.source_id = verification_import.source_id "
+        "JOIN loophole_verification_snapshot AS snapshot "
+        "ON snapshot.candidate_id = candidate.candidate_id "
+        "JOIN loophole_verification_decision AS decision "
+        "ON decision.snapshot_id = snapshot.snapshot_id "
+        "WHERE verification_import.record_id = record.record_id "
+        "ORDER BY decision.decided_at DESC, decision.decision_id DESC LIMIT 1)"
+    )
+
+
+# Актуальный вердикт: ручной приоритетен; иначе — последнее решение по снимку.
+# Скалярная форма — только для одиночной записи (get_effective_verdict_type:
+# корректировка из истории не горячая страница). Страница истории и её total читают
+# последнее решение из общего набора строк — _LATEST_DECISION_CTE.
+_EFFECTIVE_VERDICT_TYPE_SQL = (
+    f"CASE WHEN record.verdict_model = 'manual' THEN {_RECORD_TYPE_SQL} "
+    f"ELSE {_latest_snapshot_decision_sql('decision')} END"
+)
+# Ждёт решения эксперта: нет ни ручного вердикта, ни решения по снимку.
+_AWAITING_SQL = (
+    f"(record.is_loophole = TRUE "
+    f"AND (record.verdict_model IS NULL OR record.verdict_model <> 'manual') "
+    f"AND NOT {_ANY_DECISION_SQL})"
 )
 # «Сначала новые» — по дате публикации (как фильтр периода и плитка «новые за
 # 7 дней»), а у записей без неё — по дате сбора. Индекс — миграция 080.
@@ -738,7 +775,8 @@ def catalog_summary(
     """Сводка вкладки «Уязвимости».
 
     ``totals`` — карточки над базой, по всей базе без фильтров: сколько записей,
-    сколько ждут решения эксперта, уязвимостей и схем, новых находок за неделю.
+    сколько ждут решения эксперта, уязвимостей и схем, новых находок за неделю,
+    сколько отклонено сотрудником ЦК КС (``rejected`` — цифра вкладки «Отклонено ЦК»).
     ``facets`` — счётчики фильтров по текущему срезу: каждый счётчик считается
     без собственного измерения (типы — без фильтра типа, банки — без фильтра
     банков, «ждут проверки» — без фильтра проверки), как в «Отзывах».
@@ -764,6 +802,7 @@ def catalog_summary(
                 "THEN 1 ELSE 0 END) AS awaiting_vulnerability, "
                 f"SUM(CASE WHEN {_AWAITING_SQL} AND {_RECORD_TYPE_SQL} = 'fraud_scheme' "
                 "THEN 1 ELSE 0 END) AS awaiting_fraud_scheme, "
+                f"SUM(CASE WHEN {_REJECTED_SQL} THEN 1 ELSE 0 END) AS rejected, "
                 f"SUM(CASE WHEN {_POSITIVE_SQL} AND record.published_at >= :since7 "
                 "THEN 1 ELSE 0 END) AS new_7d, "
                 f"SUM(CASE WHEN {_POSITIVE_SQL} AND record.published_at >= :since14 "
@@ -1343,45 +1382,375 @@ def _verification_decisions_by_record(
     return grouped
 
 
-_QUEUE_WHERE = ("WHERE is_loophole = TRUE "
-                "AND (verdict_model IS NULL OR verdict_model != 'manual') ")
 # Очередь — «сначала старые» (кто дольше ждёт решения) или по вероятности модели.
+# pub_new/pub_old — по дате публикации (у записей без неё — по дате сбора), как
+# «сначала новые» общей базы: COALESCE даёт одинаковый порядок в PostgreSQL и SQLite,
+# tiebreaker — record_id.
+_PUB_SORTS = {
+    "pub_new": "COALESCE(record.published_at, record.collected_at) DESC, record.record_id DESC",
+    "pub_old": "COALESCE(record.published_at, record.collected_at) ASC, record.record_id ASC",
+}
 _QUEUE_SORTS = {
     "old": "collected_at ASC, record_id ASC",
     "conf": "COALESCE(verdict_confidence, 0) DESC, collected_at ASC, record_id ASC",
+    **_PUB_SORTS,
 }
+# ── Единый набор актуальных решений истории ──────────────────────────────────
+# Страница истории и её total читают последнее решение по снимку из одного общего
+# набора строк: цепочка join'ов (образец — _ANY_DECISION_SQL) выполняется один раз
+# на запрос, ROW_NUMBER выбирает одну строку на запись (decided_at, затем decision_id —
+# как у скалярной формы), LEFT JOIN с rn = 1 даёт решение и дату. Один и тот же набор
+# работает в фильтре класса, вычисляемых полях и ORDER BY; COUNT получает собственный
+# экземпляр набора. Прежние повторные скалярные подзапросы давали до четырёх
+# независимых SubPlan на запрос. Ключ набора назван иначе, чем record.record_id:
+# неограниченный record_id в SELECT выдачи иначе становился бы неоднозначным.
+_LATEST_DECISION_CTE = (
+    "WITH latest_snapshot_decision AS ("
+    "SELECT verification_import.record_id AS source_record_id, decision.decision, "
+    "decision.decided_at, "
+    "ROW_NUMBER() OVER (PARTITION BY verification_import.record_id "
+    "ORDER BY decision.decided_at DESC, decision.decision_id DESC) AS rn "
+    "FROM loophole_preliminary_import AS verification_import "
+    "JOIN loophole_research_candidate AS candidate "
+    "ON candidate.research_id = verification_import.research_id "
+    "AND candidate.source_id = verification_import.source_id "
+    "JOIN loophole_verification_snapshot AS snapshot "
+    "ON snapshot.candidate_id = candidate.candidate_id "
+    "JOIN loophole_verification_decision AS decision "
+    "ON decision.snapshot_id = snapshot.snapshot_id)"
+)
+_LATEST_DECISION_JOIN = (
+    "LEFT JOIN latest_snapshot_decision AS latest "
+    "ON latest.source_record_id = record.record_id AND latest.rn = 1"
+)
+# Актуальный вердикт в запросах с общим набором: ручной приоритетен; иначе — решение
+# с rn = 1 (без решения по снимку — NULL, в положительную историю запись не попадает).
+_HISTORY_TYPE_SQL = (
+    f"CASE WHEN record.verdict_model = 'manual' THEN {_RECORD_TYPE_SQL} "
+    "ELSE latest.decision END"
+)
+_HISTORY_REVIEWED_AT_SQL = (
+    "CASE WHEN record.verdict_model = 'manual' THEN record.classified_at "
+    "ELSE latest.decided_at END"
+)
+_QUEUE_HISTORY_SORTS = {
+    "new": f"{_HISTORY_REVIEWED_AT_SQL} DESC, record_id DESC",
+    "old": f"{_HISTORY_REVIEWED_AT_SQL} ASC, record_id ASC",
+    **_PUB_SORTS,
+}
+# Отклонённая очередь — по дате ручного вердикта: для него classified_at — время
+# решения (update_verdict ставит CURRENT_TIMESTAMP), общий набор последних решений
+# по снимкам (нужен только истории — _LATEST_DECISION_CTE) не требуется.
+_REJECTED_SORTS = {
+    "new": "record.classified_at DESC, record.record_id DESC",
+    "old": "record.classified_at ASC, record.record_id ASC",
+    **_PUB_SORTS,
+}
+_QUEUE_CLASSIFICATIONS = {"all", "vulnerability", "fraud_scheme"}
 
 
-def list_verification_queue(*, limit: int = 500, sort: str = "old", session=None) -> list[dict]:
-    """Очередь верификации ЦК КС: записи, помеченные лазейкой (LLM/сборщиком),
-    по которым ещё нет ручного вердикта (verdict_model != 'manual').
+def _queue_source(history: bool) -> tuple[str, str]:
+    """Источник строк запроса очереди: (префикс до SELECT, FROM с join).
+
+    История начинается с общего CTE последнего решения и присоединяет его к записям
+    (запрос обязан начинаться с _queue_source — иначе ссылка на набор отсутствует);
+    ожидающая очередь читает только record.
+    """
+    if not history:
+        return "", f"FROM {schema.T_RECORD} AS record "
+    return _LATEST_DECISION_CTE, f"FROM {schema.T_RECORD} AS record {_LATEST_DECISION_JOIN} "
+
+
+def _verification_queue_scope(classification: str, history: bool) -> str:
+    if classification not in _QUEUE_CLASSIFICATIONS:
+        raise ValueError(f"unknown queue classification: {classification}")
+    if history:
+        clauses = [f"{_HISTORY_TYPE_SQL} IN ('vulnerability', 'fraud_scheme')"]
+        type_sql = _HISTORY_TYPE_SQL
+    else:
+        clauses = [_AWAITING_SQL]
+        type_sql = _RECORD_TYPE_SQL
+    if classification != "all":
+        clauses.append(f"{type_sql} = :classification")
+    return "WHERE " + " AND ".join(clauses)
+
+
+def get_effective_verdict_type(record_id: int, *, session=None) -> str | None:
+    """Актуальный тип вердикта для журнала корректировки из истории."""
+    with _session(session) as s:
+        return s.execute(
+            text(
+                f"SELECT {_EFFECTIVE_VERDICT_TYPE_SQL} "
+                f"FROM {schema.T_RECORD} AS record WHERE record.record_id = :id"
+            ),
+            {"id": record_id},
+        ).scalar_one_or_none()
+
+
+# ── Фильтры очереди: период публикации, поиск, участник ЦК ──────────────────
+# Один сборщик условий для выдачи и подсчёта total обоих эндпоинтов — по образцу
+# _catalog_where, чтобы правила не разошлись. Базовые предикаты (_AWAITING_SQL,
+# история, _REJECTED_SQL) не меняются: условия добавляются через AND композитором
+# _queue_where. Параметры поиска именуются qt*/qx*, чтобы термы q_title и q_text
+# не пересекались; все термы обязательны (И), дефис — любой символ, как в каталоге.
+# Стог наименования — то, что список показывает как заголовок карточки (headline ||
+# title), без snippet/summary: они относятся к тексту поста.
+_QUEUE_TITLE_HAY = (
+    "REPLACE(REPLACE(LOWER(COALESCE(record.headline, '') || ' ' || "
+    "COALESCE(record.title, '')), 'ё', 'е'), 'э', 'е')"
+)
+# Стог содержания — полный текст, фрагмент и суть. raw_text участвует только
+# на сервере и в ответ не отдаётся; индекс 093 это выражение не покрывает.
+_QUEUE_TEXT_HAY = (
+    "REPLACE(REPLACE(LOWER(COALESCE(record.raw_text, '') || ' ' || "
+    "COALESCE(record.snippet, '') || ' ' || COALESCE(record.summary, '')), "
+    "'ё', 'е'), 'э', 'е')"
+)
+# Автор любого решения по записи — ручной вердикт (включая сменённые ранее)
+# или решение по снимку исследования (цепочка как в _ANY_DECISION_SQL).
+_PARTICIPANT_SQL = (
+    "(EXISTS (SELECT 1 FROM loophole_record_decision AS md "
+    "WHERE md.record_id = record.record_id AND md.decided_by = :participant) "
+    "OR EXISTS (SELECT 1 FROM loophole_preliminary_import AS verification_import "
+    "JOIN loophole_research_candidate AS candidate "
+    "ON candidate.research_id = verification_import.research_id "
+    "AND candidate.source_id = verification_import.source_id "
+    "JOIN loophole_verification_snapshot AS snapshot "
+    "ON snapshot.candidate_id = candidate.candidate_id "
+    "JOIN loophole_verification_decision AS decision "
+    "ON decision.snapshot_id = snapshot.snapshot_id "
+    "WHERE verification_import.record_id = record.record_id "
+    "AND decision.decided_by = :participant))"
+)
+
+
+def _queue_search_clauses(
+    query: str | None, hay: str, prefix: str,
+    clauses: list[str], params: dict[str, Any],
+) -> None:
+    """Условия поиска по стогу: каждый терм search_terms обязателен (И), дефис —
+    любой символ; если из запроса не вышло ни одного слова («по на») — фраза
+    целиком. Пустой или пробельный запрос фильтра не добавляет."""
+    if not (query and query.strip()):
+        return
+    terms = search_terms(query)
+    if terms:
+        for i, (_word, term) in enumerate(terms):
+            clauses.append(f"{hay} LIKE :{prefix}{i}")
+            params[f"{prefix}{i}"] = "%" + term.replace("-", "_") + "%"
+    else:
+        phrase = re.sub(r"[%_\\]", " ", _fold(query)).strip()
+        if phrase:
+            clauses.append(f"{hay} LIKE :{prefix}q")
+            params[f"{prefix}q"] = f"%{phrase}%"
+
+
+def _queue_filters(
+    *,
+    period_from: date | None = None,
+    period_to: date | None = None,
+    q_title: str | None = None,
+    q_text: str | None = None,
+    participant: str | None = None,
+) -> tuple[list[str], dict[str, Any]]:
+    """Условия фильтров очереди — общие для выдачи и подсчёта total.
+
+    Период — по published_at с семантикой общей базы (>= from, < to + 1 день):
+    записи без даты публикации под заданную границу не попадают, from > to даёт
+    пустую выборку, а не ошибку. Поиск — по наименованию (headline, title) и
+    содержанию (raw_text, snippet, summary), термы складываются по «И».
+    participant — автор любого решения; допустимость в ожидающем режиме проверяет
+    вызывающая сторона (_queue_participant).
+    """
+    clauses: list[str] = []
+    params: dict[str, Any] = {}
+    if period_from:
+        clauses.append("record.published_at >= :period_from")
+        params["period_from"] = period_from
+    if period_to:
+        clauses.append("record.published_at < :period_to")
+        params["period_to"] = period_to + timedelta(days=1)
+    _queue_search_clauses(q_title, _QUEUE_TITLE_HAY, "qt", clauses, params)
+    _queue_search_clauses(q_text, _QUEUE_TEXT_HAY, "qx", clauses, params)
+    if participant:
+        clauses.append(_PARTICIPANT_SQL)
+        params["participant"] = participant
+    return clauses, params
+
+
+def _queue_where(base_where: str, clauses: list[str]) -> str:
+    """Базовый предикат очереди + условия фильтров через AND."""
+    return base_where + (" AND " + " AND ".join(clauses) if clauses else "")
+
+
+def _queue_participant(participant: str | None, *, history: bool) -> str | None:
+    """Участник ЦК — фильтр только read-only выборок (история, отклонённые): у
+    ожидающих записей решений нет, поэтому параметр отклоняется (ValueError →
+    422), как classification=not_confirmed. Пустая строка — фильтра нет."""
+    if participant and not history:
+        raise ValueError("participant filter is only available in history mode")
+    return participant or None
+
+
+def _queue_slice_copies(where: str, params: dict[str, Any], *, session) -> dict[int, list[int]]:
+    """Точные копии по всему отфильтрованному срезу ожидающей очереди — одним батч-запросом
+    с теми же условиями, что у выдачи (WHERE до limit/offset). Читаются только record_id
+    и snippet: без raw_text и без постраничного окна, поэтому копия с другой страницы
+    тоже попадает в связи; записи вне среза и уже проверенные — нет. Правило
+    нормализации и группировки — прежние _copy_key и _group_copies."""
+    window_free = {key: value for key, value in params.items() if key not in ("limit", "offset")}
+    rows = session.execute(text(
+        f"SELECT record.record_id, record.snippet FROM {schema.T_RECORD} AS record {where}"
+    ), window_free).all()
+    return _group_copies(rows)
+
+
+# Страница выдачи очередей ЦК КС — явный limit интерфейса (loophole.jsx) и дефолт
+# отклонённой очереди; total по ней же считает фронт.
+QUEUE_PAGE_SIZE = 30
+# Legacy-предел GET /queue без limit — как до постраничной выдачи: прежний клиент, не
+# знающий о пагинации, получает не одну страницу интерфейса, а весь срез до 500 записей.
+QUEUE_LEGACY_LIMIT = 500
+
+
+def list_verification_queue(
+    *, limit: int = QUEUE_LEGACY_LIMIT, offset: int = 0, sort: str = "old", classification: str = "all",
+    history: bool = False, session=None,
+    period_from: date | None = None, period_to: date | None = None,
+    q_title: str | None = None, q_text: str | None = None,
+    participant: str | None = None,
+) -> list[dict]:
+    """Ожидающие решения или проверенные ЦК КС записи выбранного типа.
 
     Вызывается только после server-side проверки роли ccks_expert. raw_text
     не отдаётся (payload) — как и в list_records. Решения ЦК КС прикрепляются
-    в rec["decisions"] одним батч-запросом (см.
-    _verification_decisions_by_record); у записей без решений — пустой список.
-    Вердикт модели (classification) и суть отдаются, чтобы карточка очереди
-    показывала, что предложила модель.
+    в rec["decisions"] одним батч-запросом. В ожидающих classification —
+    предварительный тип, в истории — актуальный вердикт и reviewed_at.
+    Фильтры (период публикации, q_title, q_text, participant) — те же условия,
+    что у count_verification_queue: total не может разойтись с выдачей.
+    participant — только в истории (иначе ValueError).
+    Выдача постраничная: ``limit`` записей начиная с ``offset`` выбранного порядка
+    (``total`` считает count_verification_queue — без лимита). Без ``limit`` —
+    legacy-предел QUEUE_LEGACY_LIMIT (500); интерфейс передаёт QUEUE_PAGE_SIZE явно.
+    В ожидающих copy_ids — точные копии по всему отфильтрованному срезу до limit/offset
+    (копия с другой страницы доступна для массового решения), в истории — только внутри
+    страницы: там массовое решение не применяется.
     """
-    if sort not in _QUEUE_SORTS:
+    sorts = _QUEUE_HISTORY_SORTS if history else _QUEUE_SORTS
+    if sort not in sorts:
         raise ValueError(f"unknown queue sort: {sort}")
+    base_where = _verification_queue_scope(classification, history)
+    clauses, params = _queue_filters(
+        period_from=period_from, period_to=period_to, q_title=q_title, q_text=q_text,
+        participant=_queue_participant(participant, history=history),
+    )
+    where = _queue_where(base_where, clauses)
+    reviewed_at = f", {_HISTORY_REVIEWED_AT_SQL} AS reviewed_at" if history else ""
+    classification_sql = f"{_HISTORY_TYPE_SQL} AS classification" if history else "classification"
+    with_prefix, from_clause = _queue_source(history)
     with _session(session) as s:
         sql = (
+            f"{with_prefix}"
             f"SELECT record_id, title, url, snippet, domain, trust_score, "
             "bank_slug, keyword, verdict_confidence, verdict_reason, status, "
             "published_at, collected_at, classified_at, classifier_verdict_reason, "
-            "classification, is_loophole, verdict_model, summary, content_status, "
+            f"{classification_sql}, is_loophole, verdict_model, summary, content_status, "
             "headline, summary_doubt, bank_inferred "
-            f"FROM {schema.T_RECORD} "
-            f"{_QUEUE_WHERE}"
-            f"ORDER BY {_QUEUE_SORTS[sort]} LIMIT :limit"
+            f"{reviewed_at} "
+            f"{from_clause}"
+            f"{where} "
+            f"ORDER BY {sorts[sort]} LIMIT :limit OFFSET :offset"
         )
-        records = [dict(r) for r in s.execute(text(sql), {"limit": limit}).mappings().all()]
+        params["limit"] = limit
+        params["offset"] = offset
+        if classification != "all":
+            params["classification"] = classification
+        records = [dict(r) for r in s.execute(text(sql), params).mappings().all()]
         decisions = _verification_decisions_by_record(
             [rec["record_id"] for rec in records], session=s,
         )
-        # Копии — внутри самой очереди (без ещё одного запроса): решение
-        # эксперта можно применить к ним разом.
+        if history:
+            # История не решает копии массово: связи только внутри страницы, без доп. запроса.
+            copies = _group_copies((rec["record_id"], rec.get("snippet")) for rec in records)
+        else:
+            # Ожидающая очередь: копии — по всему отфильтрованному срезу до limit/offset,
+            # одним батч-запросом: копия с другой страницы тоже доступна для массового решения.
+            copies = _queue_slice_copies(where, params, session=s)
+        for rec in records:
+            rec["decisions"] = decisions.get(rec["record_id"], [])
+            rec["bank_inferred"] = bool(rec.get("bank_inferred"))
+            rec["copy_ids"] = copies.get(rec["record_id"], [])
+        return records
+
+
+def count_verification_queue(
+    *, classification: str = "all", history: bool = False, session=None,
+    period_from: date | None = None, period_to: date | None = None,
+    q_title: str | None = None, q_text: str | None = None,
+    participant: str | None = None,
+) -> int:
+    """Сколько записей в выбранной очереди или истории — без лимита выдачи,
+    с теми же фильтрами, что у list_verification_queue."""
+    base_where = _verification_queue_scope(classification, history)
+    clauses, params = _queue_filters(
+        period_from=period_from, period_to=period_to, q_title=q_title, q_text=q_text,
+        participant=_queue_participant(participant, history=history),
+    )
+    if classification != "all":
+        params["classification"] = classification
+    with_prefix, from_clause = _queue_source(history)
+    with _session(session) as s:
+        return int(s.execute(
+            text(f"{with_prefix}SELECT COUNT(*) {from_clause}"
+                 f"{_queue_where(base_where, clauses)}"),
+            params,
+        ).scalar_one())
+
+
+def list_rejected_queue(
+    *, limit: int = QUEUE_PAGE_SIZE, offset: int = 0, sort: str = "new", session=None,
+    period_from: date | None = None, period_to: date | None = None,
+    q_title: str | None = None, q_text: str | None = None,
+    participant: str | None = None,
+) -> list[dict]:
+    """Записи, отклонённые сотрудником ЦК КС, — очередь вкладки «Отклонено ЦК».
+
+    Правило выборки — _REJECTED_SQL (ручной вердикт «не подтверждено»); вызывается
+    только после server-side проверки роли ccks_expert. Порядок — по дате ручного
+    вердикта (classified_at): new — сначала свежие, old — сначала старые; pub_new/
+    pub_old — по дате публикации; неизвестный sort — ValueError. Выдача постраничная:
+    ``limit`` записей с ``offset`` (``total`` — count_rejected_queue без лимита). Фильтры — период
+    публикации, q_title, q_text и participant (разрешён: выборка read-only) — те же
+    условия, что у count_rejected_queue. Состав выдачи — как у истории очереди: те же
+    колонки без raw_text, reviewed_at = classified_at, decisions одним батч-запросом,
+    copy_ids внутри страницы (массовое решение здесь не применяется), bank_inferred как bool.
+    """
+    if sort not in _REJECTED_SORTS:
+        raise ValueError(f"unknown rejected queue sort: {sort}")
+    clauses, params = _queue_filters(
+        period_from=period_from, period_to=period_to, q_title=q_title, q_text=q_text,
+        participant=participant or None,
+    )
+    where = _queue_where(f"WHERE {_REJECTED_SQL}", clauses)
+    with _session(session) as s:
+        sql = (
+            "SELECT record_id, title, url, snippet, domain, trust_score, "
+            "bank_slug, keyword, verdict_confidence, verdict_reason, status, "
+            "published_at, collected_at, classified_at, classifier_verdict_reason, "
+            "classification, is_loophole, verdict_model, summary, content_status, "
+            "headline, summary_doubt, bank_inferred, "
+            "record.classified_at AS reviewed_at "
+            f"FROM {schema.T_RECORD} AS record "
+            f"{where} "
+            f"ORDER BY {_REJECTED_SORTS[sort]} LIMIT :limit OFFSET :offset"
+        )
+        params["limit"] = limit
+        params["offset"] = offset
+        records = [dict(r) for r in s.execute(text(sql), params).mappings().all()]
+        decisions = _verification_decisions_by_record(
+            [rec["record_id"] for rec in records], session=s,
+        )
+        # Копии — внутри страницы: отклонённая очередь не решает копии массово.
         copies = _group_copies((rec["record_id"], rec.get("snippet")) for rec in records)
         for rec in records:
             rec["decisions"] = decisions.get(rec["record_id"], [])
@@ -1390,12 +1759,46 @@ def list_verification_queue(*, limit: int = 500, sort: str = "old", session=None
         return records
 
 
-def count_verification_queue(*, session=None) -> int:
-    """Сколько записей ждут решения ЦК КС — без лимита выдачи очереди."""
+def count_rejected_queue(
+    *, session=None, period_from: date | None = None, period_to: date | None = None,
+    q_title: str | None = None, q_text: str | None = None,
+    participant: str | None = None,
+) -> int:
+    """Сколько записей отклонено сотрудником ЦК КС — без лимита выдачи, с теми же
+    фильтрами, что у list_rejected_queue."""
+    clauses, params = _queue_filters(
+        period_from=period_from, period_to=period_to, q_title=q_title, q_text=q_text,
+        participant=participant or None,
+    )
+    where = _queue_where(f"WHERE {_REJECTED_SQL}", clauses)
     with _session(session) as s:
         return int(s.execute(
-            text(f"SELECT COUNT(*) FROM {schema.T_RECORD} {_QUEUE_WHERE}")
+            text(f"SELECT COUNT(*) FROM {schema.T_RECORD} AS record {where}"),
+            params,
         ).scalar_one())
+
+
+def list_queue_participants(*, session=None) -> list[dict]:
+    """Авторы решений ЦК КС для фильтра «Участник ЦК» — различные непустые
+    идентификаторы из журнала ручных вердиктов и журнала решений по снимкам, по
+    возрастанию; name — ФИО из loophole_principal.display_name (поддерживается
+    authorization.touch_principal) или None, если оно не известно. Вызывается только
+    после server-side проверки роли ccks_expert: список раскрывает логины экспертов."""
+    with _session(session) as s:
+        rows = s.execute(text(
+            "SELECT d.decided_by AS user_id, ("
+            "SELECT p.display_name FROM loophole_principal AS p "
+            "WHERE p.username = d.decided_by "
+            "ORDER BY p.updated_at DESC NULLS LAST, p.created_at DESC NULLS LAST, "
+            "p.principal_id DESC LIMIT 1) AS name FROM ("
+            "SELECT decided_by FROM loophole_record_decision "
+            "WHERE decided_by IS NOT NULL AND decided_by <> '' "
+            "UNION "
+            "SELECT decided_by FROM loophole_verification_decision "
+            "WHERE decided_by IS NOT NULL AND decided_by <> '') AS d "
+            "ORDER BY 1"
+        )).mappings().all()
+        return [{"user_id": row["user_id"], "name": row["name"]} for row in rows]
 
 
 def touch_workspace(workspace_id: int, *, session=None) -> None:

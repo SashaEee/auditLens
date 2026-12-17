@@ -153,11 +153,13 @@ def test_queue_does_not_grant_verdict_permission_by_itself(browser):
         protected_context={"id": "queue", "title": "Очередь верификации"},
     )
     try:
-        page.get_by_role("tab", name="Очередь").click()
+        page.get_by_role("tab", name="Очередь лазеек").click()
         page.get_by_role("heading", name="Проверяемая лазейка").wait_for()
         assert page.get_by_role("button", name="Сохранить решение").count() == 0
         assert page.get_by_role("radiogroup", name="Решение").count() == 0
         assert page.get_by_text("Решение выносит эксперт ЦК КС.").count() == 1
+        page.get_by_role("button", name="История проверенных записей").click()
+        assert page.get_by_role("button", name="Скорректировать вердикт").count() == 0
         assert page.evaluate("window.__verdictRequests") == []
     finally:
         page.close()

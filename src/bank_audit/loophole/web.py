@@ -16,7 +16,7 @@ from datetime import date, datetime
 from typing import Annotated
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -51,12 +51,23 @@ def get_session():
 def get_user_id(
     user: CurrentUser = Depends(get_current_user),
     session=Depends(get_session),
+    x_authentik_name: Annotated[str | None, Header()] = None,
 ) -> str:
     """Единая граница базового доступа: trusted principal (X-Authentik-*
     от nginx) и отсутствие explicit revoke в membership. Возвращает username.
     401 — без principal, 403 — при явно неактивной membership.
-    Переопределяется в тестах через app.dependency_overrides."""
+    Переопределяется в тестах через app.dependency_overrides.
+
+    X-Authentik-Name читается здесь только для признака наличия имени: без заголовка
+    web/auth.py подставляет в principal.name логин, и это не ФИО."""
     principal = authorization.require_member(user, session=session)
+    # Справочное имя principal фиксируем короткой транзакцией до бизнес-операции:
+    # advisory lock снимается после commit, а не удерживается на весь запрос.
+    authorization.touch_principal(
+        principal, session=session,
+        name_provided=bool(x_authentik_name and x_authentik_name.strip()),
+    )
+    session.commit()
     return principal.username
 
 
@@ -96,21 +107,105 @@ def list_contexts(
 @router.get("/queue")
 def verification_queue(
     sort: str = "old",
+    classification: str = "all",
+    history: bool = False,
+    period_from: date | None = None,
+    period_to: date | None = None,
+    q_title: str | None = None,
+    q_text: str | None = None,
+    participant: str | None = None,
+    limit: Annotated[int, Query(ge=1, le=500)] = repo.QUEUE_LEGACY_LIMIT,
+    offset: Annotated[int, Query(ge=0)] = 0,
     user_id: str = Depends(get_user_id),
     session=Depends(get_session),
 ):
-    """Очередь верификации ЦК КС. Роль перечитывается из БД на каждый запрос:
-    при отказе данные очереди не возвращаются. ``sort``: old — кто дольше ждёт,
-    conf — по вероятности модели; ``total`` — все ждущие решения без лимита."""
+    """Очередь или история верификации ЦК КС с серверным фильтром типа.
+
+    Роль перечитывается из БД на каждый запрос. ``sort``: old — кто дольше
+    ждёт, conf — по вероятности модели; в истории new/old — по дате проверки;
+    pub_new/pub_old — по дате публикации. Необязательные фильтры (аддитивно,
+    без них ответ прежний): ``period_from``/``period_to`` — даты ГГГГ-ММ-ДД по
+    дате публикации поста, ``q_title`` — по заголовку и названию, ``q_text`` —
+    по тексту поста, фрагменту и сути, ``participant`` — автор любого решения
+    (только при ``history=true``, иначе 422). Постраничная выдача: ``limit`` записей
+    (1–500) начиная с ``offset``; ``total`` — все записи среза под теми же фильтрами
+    без лимита выдачи. Без ``limit`` — legacy-предел 500 (``QUEUE_LEGACY_LIMIT``) для
+    прежних клиентов; интерфейс явно запрашивает страницы по ``QUEUE_PAGE_SIZE`` (30).
+    """
     authorization.require_role(
         user_id, authorization.ROLE_CCKS_EXPERT, action="queue_access", session=session,
     )
+    filters = {
+        "period_from": period_from, "period_to": period_to, "q_title": q_title,
+        "q_text": q_text, "participant": participant,
+    }
     try:
-        records = repo.list_verification_queue(sort=sort, session=session)
+        records = repo.list_verification_queue(
+            limit=limit, offset=offset, sort=sort, classification=classification,
+            history=history, session=session, **filters,
+        )
+        total = repo.count_verification_queue(
+            classification=classification, history=history, session=session, **filters,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    total = repo.count_verification_queue(session=session)
     return {"records": records, "count": len(records), "total": total}
+
+
+@router.get("/queue/rejected")
+def rejected_queue(
+    sort: str = "new",
+    period_from: date | None = None,
+    period_to: date | None = None,
+    q_title: str | None = None,
+    q_text: str | None = None,
+    participant: str | None = None,
+    limit: Annotated[int, Query(ge=1, le=500)] = repo.QUEUE_PAGE_SIZE,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    user_id: str = Depends(get_user_id),
+    session=Depends(get_session),
+):
+    """Записи, отклонённые сотрудником ЦК КС, — вкладка «Отклонено ЦК».
+
+    Та же граница роли, что у GET /queue: роль перечитывается из БД на каждый
+    запрос. ``sort``: new/old — по дате ручного вердикта, pub_new/pub_old — по
+    дате публикации. Фильтры — те же, что у GET /queue (``participant`` разрешён:
+    выборка read-only). Постраничная выдача: ``limit`` записей (1–500, по умолчанию
+    ``QUEUE_PAGE_SIZE``) начиная с ``offset``; ``total`` — все записи выборки под
+    фильтрами без лимита. Полный текст записи не отдаётся.
+    """
+    authorization.require_role(
+        user_id, authorization.ROLE_CCKS_EXPERT, action="queue_access", session=session,
+    )
+    filters = {
+        "period_from": period_from, "period_to": period_to, "q_title": q_title,
+        "q_text": q_text, "participant": participant,
+    }
+    try:
+        records = repo.list_rejected_queue(
+            limit=limit, offset=offset, sort=sort, session=session, **filters,
+        )
+        total = repo.count_rejected_queue(session=session, **filters)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"records": records, "count": len(records), "total": total}
+
+
+@router.get("/queue/participants")
+def queue_participants(
+    user_id: str = Depends(get_user_id),
+    session=Depends(get_session),
+):
+    """Авторы решений ЦК КС для фильтра «Участник ЦК» — различные, по возрастанию.
+
+    Та же граница роли, что у GET /queue: список раскрывает логины экспертов,
+    роль перечитывается из БД на каждый запрос, отказ → 401/403 и запись в
+    журнале аудита авторизации.
+    """
+    authorization.require_role(
+        user_id, authorization.ROLE_CCKS_EXPERT, action="queue_access", session=session,
+    )
+    return {"participants": repo.list_queue_participants(session=session)}
 
 
 class SubmitResearchCandidateRequest(BaseModel):
@@ -694,8 +789,8 @@ class VerdictRequest(BaseModel):
         default=None, pattern="^(vulnerability|fraud_scheme|not_confirmed)$",
     )
     comment: str | None = None
-    # Откуда решение: очередь ЦК КС, смена вердикта в базе или копии записи.
-    source: str | None = Field(default=None, pattern="^(queue|base|copies)$")
+    # Откуда решение: очередь ЦК КС, история проверки, смена вердикта в базе или копии записи.
+    source: str | None = Field(default=None, pattern="^(queue|base|copies|history)$")
 
     @model_validator(mode="after")
     def resolve_classification(self):
@@ -738,6 +833,11 @@ def mark_verdict(
             "vulnerability" if record.get("is_loophole") is True
             else "not_confirmed" if record.get("is_loophole") is False else None
         )
+        if body.source == "history":
+            # После решения по снимку предварительный тип записи не является прежним вердиктом.
+            effective = repo.get_effective_verdict_type(rid, session=session)
+            if effective is not None:
+                previous = effective
         repo.update_verdict(
             rid,
             is_loophole=body.is_loophole,
@@ -776,6 +876,7 @@ def mark_verdict(
             "is_loophole": body.is_loophole,
             "classification": body.classification,
             "comment": body.comment,
+            "source": body.source,
         },
         session=session,
     )
