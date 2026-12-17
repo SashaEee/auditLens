@@ -9,6 +9,7 @@ from __future__ import annotations
 import io
 import zipfile
 
+import pytest
 from sqlalchemy import text
 
 from bank_audit.loophole import repository as repo
@@ -71,6 +72,20 @@ def test_summary_counts_whole_base_and_facets_of_current_slice(client, session):
                           params={"classification": "confirmed", "bank_slugs": "vtb"}).json()
     assert only_vtb["facets"]["types"]["not_confirmed"] == 1
     assert only_vtb["totals"]["total"] == 5            # карточки — по всей базе
+
+
+def test_summary_totals_count_rejected_manual_verdicts_only(client, session):
+    """totals.rejected — цифра вкладки «Отклонено ЦК»: только ручные «не подтверждено»."""
+    _base(session)                                   # none_1/none_2 — модельные, не считаются
+    before = client.get(f"{API}/catalog/summary", headers=access._HEADERS,
+                        params={"classification": "confirmed"}).json()["totals"]
+    assert before["rejected"] == 0
+    _record(session, "Отклонена экспертом", kind="not_confirmed", manual=True)
+    session.commit()
+    after = client.get(f"{API}/catalog/summary", headers=access._HEADERS,
+                       params={"classification": "confirmed"}).json()["totals"]
+    assert after["rejected"] == 1
+    assert after["not_confirmed"] == 3               # общий счётчик типа не изменился
 
 
 def test_verification_filter_follows_queue_rule_and_sort_by_confidence(client, session):
@@ -195,7 +210,10 @@ def test_queue_shows_model_verdict_in_server_order_with_total(client, session):
     _create_import_schema(session)
     old = _record(session, "Старая схема", kind="fraud_scheme", conf=0.6)
     fresh = _record(session, "Свежая уязвимость", kind="vulnerability", conf=0.95)
-    _record(session, "Решённая", kind="vulnerability", conf=0.99, manual=True)
+    solved = _record(session, "Решённая", kind="vulnerability", conf=0.99, manual=True)
+    solved_fraud = _record(session, "Проверенная схема", kind="fraud_scheme", conf=0.99,
+                           manual=True)
+    _record(session, "Отклонённая находка", kind="not_confirmed", conf=1.0, manual=True)
     _record(session, "Не подтверждено", kind="not_confirmed", conf=0.2)
     session.execute(text("UPDATE loophole_record SET collected_at = '2026-09-01T10:00:00' "
                          "WHERE record_id = :id"), {"id": old})
@@ -211,8 +229,189 @@ def test_queue_shows_model_verdict_in_server_order_with_total(client, session):
     assert by_age["records"][1]["verdict_model"] == "gpt"
     by_conf = client.get(f"{API}/queue", headers=access._HEADERS, params={"sort": "conf"}).json()
     assert [r["record_id"] for r in by_conf["records"]] == [fresh, old]
+
+    vulnerabilities = client.get(f"{API}/queue", headers=access._HEADERS, params={
+        "classification": "vulnerability", "history": "false",
+    }).json()
+    assert [r["record_id"] for r in vulnerabilities["records"]] == [fresh]
+    assert vulnerabilities["total"] == 1
+    schemes = client.get(f"{API}/queue", headers=access._HEADERS, params={
+        "classification": "fraud_scheme", "history": "false",
+    }).json()
+    assert [r["record_id"] for r in schemes["records"]] == [old]
+    assert schemes["total"] == 1
+
+    vulnerability_history = client.get(f"{API}/queue", headers=access._HEADERS, params={
+        "classification": "vulnerability", "history": "true", "sort": "new",
+    }).json()
+    assert [r["record_id"] for r in vulnerability_history["records"]] == [solved]
+    scheme_history = client.get(f"{API}/queue", headers=access._HEADERS, params={
+        "classification": "fraud_scheme", "history": "true", "sort": "new",
+    }).json()
+    assert [r["record_id"] for r in scheme_history["records"]] == [solved_fraud]
+    all_history = client.get(f"{API}/queue", headers=access._HEADERS,
+                             params={"history": "true", "sort": "new"}).json()
+    assert {r["record_id"] for r in all_history["records"]} == {solved, solved_fraud}
+    # Порядок по дате публикации (add-queue-filters-search): pub_new/pub_old —
+    # COALESCE(published_at, collected_at); у записей теста published_at пуст, поэтому
+    # порядок следует дате сбора (old — 01.09, fresh — 20.09); в истории тот же ключ.
+    pub_new = client.get(f"{API}/queue", headers=access._HEADERS, params={"sort": "pub_new"}).json()
+    assert [r["record_id"] for r in pub_new["records"]] == [fresh, old]
+    pub_old = client.get(f"{API}/queue", headers=access._HEADERS, params={"sort": "pub_old"}).json()
+    assert [r["record_id"] for r in pub_old["records"]] == [old, fresh]
+    history_pub = client.get(f"{API}/queue", headers=access._HEADERS,
+                             params={"history": "true", "sort": "pub_new"}).json()
+    assert {r["record_id"] for r in history_pub["records"]} == {solved, solved_fraud}
+
     bad = client.get(f"{API}/queue", headers=access._HEADERS, params={"sort": "random"})
     assert bad.status_code == 422
+    bad_kind = client.get(f"{API}/queue", headers=access._HEADERS,
+                          params={"classification": "not_confirmed"})
+    assert bad_kind.status_code == 422
+    bad_history_sort = client.get(f"{API}/queue", headers=access._HEADERS,
+                                  params={"history": "true", "sort": "conf"})
+    assert bad_history_sort.status_code == 422
+
+
+def test_rejected_queue_lists_only_manual_not_confirmed_verdicts(session):
+    """Очередь «Отклонено ЦК»: в выборке только ручной вердикт «не подтверждено».
+
+    Модельные not_confirmed, ручные vulnerability/fraud_scheme и ожидающие записи —
+    вне выборки; порядок — по дате ручного вердикта; raw_text не отдаётся; legacy-строка
+    без classification входит по is_loophole = FALSE; состав колонок — как у истории.
+    """
+    _create_import_schema(session)
+    rejected_old = _record(session, "Отклонена давно", kind="not_confirmed", manual=True)
+    rejected_new = _record(session, "Отклонена недавно", kind="not_confirmed", manual=True,
+                           raw="Полный текст отклонённой записи")
+    legacy = repo.insert_record(LoopholeRecord(
+        sha256="sha-legacy-rejected", title="Устаревшая отклонённая",
+        snippet="Фрагмент: устаревшая", bank_slug="sberbank", is_loophole=False,
+        status="preliminary", verdict_confidence=1.0, verdict_reason="Ручной вердикт",
+        verdict_model="manual",
+    ), session=session)
+    outside = {
+        _record(session, "Модель не подтвердила", kind="not_confirmed", conf=0.2),
+        _record(session, "Подтверждена экспертом", kind="vulnerability", manual=True),
+        _record(session, "Схема подтверждена", kind="fraud_scheme", manual=True),
+        _record(session, "Ждёт решения", kind="vulnerability", conf=0.9),
+    }
+    stamps = {rejected_old: "2026-09-01T10:00:00", legacy: "2026-09-10T10:00:00",
+              rejected_new: "2026-09-20T10:00:00"}
+    for record_id, stamp in stamps.items():
+        session.execute(text("UPDATE loophole_record SET classified_at = :d "
+                             "WHERE record_id = :id"), {"d": stamp, "id": record_id})
+    session.commit()
+
+    newest = repo.list_rejected_queue(session=session)
+    assert [r["record_id"] for r in newest] == [rejected_new, legacy, rejected_old]
+    oldest = repo.list_rejected_queue(session=session, sort="old")
+    assert [r["record_id"] for r in oldest] == [rejected_old, legacy, rejected_new]
+    assert repo.count_rejected_queue(session=session) == 3
+    assert not ({r["record_id"] for r in newest} & outside)   # всё прочее — вне выборки
+    assert all("raw_text" not in r for r in newest)
+    for rec in newest:
+        assert str(rec["reviewed_at"]) == stamps[rec["record_id"]]   # = дате вердикта
+        assert rec["verdict_model"] == "manual" and not rec["is_loophole"]
+        assert rec["decisions"] == [] and rec["copy_ids"] == [] and rec["bank_inferred"] is False
+    # Legacy-строка входит по is_loophole = FALSE: колонка classification остаётся NULL
+    # (тип выводит _RECORD_TYPE_SQL) — как у действующей истории очереди.
+    assert newest[0]["classification"] == "not_confirmed"
+    assert [r["classification"] for r in newest if r["record_id"] == legacy] == [None]
+    [history_record] = repo.list_verification_queue(
+        classification="vulnerability", history=True, session=session)
+    assert set(newest[0]) == set(history_record)               # те же колонки, что у истории
+    with pytest.raises(ValueError):
+        repo.list_rejected_queue(session=session, sort="random")
+
+
+def test_rejected_queue_endpoint_requires_expert_and_mirrors_repository(client, session):
+    """GET /queue/rejected: 403 без роли эксперта и без записей; эксперту — та же
+    выборка, что у репозитория; неизвестный порядок — 422."""
+    from bank_audit.loophole import authorization
+
+    access._access(session)                              # член модуля без роли эксперта
+    _create_import_schema(session)
+    _record(session, "Отклонена недавно", kind="not_confirmed", manual=True)
+    _record(session, "Модель не подтвердила", kind="not_confirmed")
+    session.commit()
+    denied = client.get(f"{API}/queue/rejected", headers=access._HEADERS)
+    assert denied.status_code == 403 and "records" not in denied.json()
+
+    access._access(session, membership=None, role=authorization.ROLE_CCKS_EXPERT)
+    granted = client.get(f"{API}/queue/rejected", headers=access._HEADERS)
+    assert granted.status_code == 200
+    data = granted.json()
+    assert set(data) == {"records", "count", "total"}
+    expected = repo.list_rejected_queue(session=session)
+    assert [r["record_id"] for r in data["records"]] == [r["record_id"] for r in expected]
+    assert data["count"] == data["total"] == 1
+    assert data["records"][0]["verdict_model"] == "manual"
+    assert all("raw_text" not in r for r in data["records"])
+    # Новый порядок по дате публикации принимается отклонённой очередью.
+    by_publication = client.get(f"{API}/queue/rejected", headers=access._HEADERS,
+                                params={"sort": "pub_new"})
+    assert by_publication.status_code == 200 and by_publication.json()["total"] == 1
+    bad = client.get(f"{API}/queue/rejected", headers=access._HEADERS,
+                     params={"sort": "random"})
+    assert bad.status_code == 422
+
+
+def test_rejected_record_moves_between_queue_and_rejected_queue(client, session):
+    """Отклонённая запись уходит из ожидающих в «Отклонено ЦК»; корректировка из
+    истории возвращает её в находки, счётчик уменьшается, журнал хранит оба решения."""
+    from bank_audit.loophole import authorization
+
+    access._access(session, role=authorization.ROLE_CCKS_EXPERT)
+    _create_import_schema(session)
+    record_id = _record(session, "Кэшбэк за переводы", kind="vulnerability", conf=0.9)
+    session.commit()
+
+    def queue(classification, history):
+        return client.get(f"{API}/queue", headers=access._HEADERS, params={
+            "classification": classification, "history": str(history).lower()}).json()
+
+    def rejected():
+        return client.get(f"{API}/queue/rejected", headers=access._HEADERS).json()
+
+    def rejected_total():
+        return client.get(f"{API}/catalog/summary", headers=access._HEADERS,
+                           params={"classification": "confirmed"}).json()["totals"]["rejected"]
+
+    assert [r["record_id"] for r in queue("vulnerability", False)["records"]] == [record_id]
+    assert rejected()["total"] == 0 and rejected_total() == 0
+    # Модельное «не подтверждено» по-прежнему не запрашивается через GET /queue.
+    assert client.get(f"{API}/queue", headers=access._HEADERS,
+                      params={"classification": "not_confirmed"}).status_code == 422
+
+    dismissed = client.post(f"{API}/records/verdict", headers=access._HEADERS, json={
+        "record_ids": [record_id], "classification": "not_confirmed",
+        "comment": "Признаков лазейки нет", "source": "queue"})
+    assert dismissed.status_code == 200
+    [rejected_record] = rejected()["records"]
+    assert rejected_record["record_id"] == record_id
+    assert rejected_record["classification"] == "not_confirmed"
+    assert rejected_record["reviewed_at"] == rejected_record["classified_at"]
+    assert queue("vulnerability", False)["total"] == 0        # вне ожидающих
+    assert queue("vulnerability", True)["total"] == 0         # вне истории «Очереди лазеек»
+    assert queue("fraud_scheme", True)["total"] == 0          # и «Очереди схем»
+    assert rejected_total() == 1
+
+    restored = client.post(f"{API}/records/verdict", headers=access._HEADERS, json={
+        "record_ids": [record_id], "classification": "vulnerability",
+        "comment": "Механизм подтверждён", "source": "history"})
+    assert restored.status_code == 200
+    assert rejected()["total"] == 0 and rejected_total() == 0
+    [history_record] = queue("vulnerability", True)["records"]
+    assert history_record["record_id"] == record_id
+
+    card = client.get(f"{API}/records/{record_id}/content", headers=access._HEADERS).json()
+    first, second = card["expert_decisions"]
+    assert (first["decision"], first["comment"], first["source"]) == (
+        "not_confirmed", "Признаков лазейки нет", "queue")
+    assert (second["decision"], second["comment"], second["source"]) == (
+        "vulnerability", "Механизм подтверждён", "history")
+    assert all(d["decided_by"] == access._USERNAME for d in card["expert_decisions"])
 
 
 def test_new_findings_card_matches_the_seven_day_period_filter(client, session):
@@ -249,6 +448,42 @@ def test_expert_decision_is_journaled_with_previous_verdict(client, session):
     assert decision["decided_by"] == access._USERNAME
     assert (decision["previous"], decision["decision"]) == ("vulnerability", "fraud_scheme")
     assert decision["comment"] == "Схема обмана" and decision["source"] == "queue"
+
+    correction = client.post(f"{API}/records/verdict", headers=access._HEADERS, json={
+        "record_ids": [record_id], "classification": "not_confirmed",
+        "comment": "После повторной проверки признаков нет", "source": "history",
+    })
+    assert correction.status_code == 200
+    card = client.get(f"{API}/records/{record_id}/content", headers=access._HEADERS).json()
+    first, second = card["expert_decisions"]
+    assert first["comment"] == "Схема обмана" and first["source"] == "queue"
+    assert second["decided_by"] == access._USERNAME and second["source"] == "history"
+    assert (second["previous"], second["decision"]) == ("fraud_scheme", "not_confirmed")
+    assert second["comment"] == "После повторной проверки признаков нет"
+    for classification in ("vulnerability", "fraud_scheme"):
+        history = client.get(f"{API}/queue", headers=access._HEADERS, params={
+            "classification": classification, "history": "true",
+        }).json()
+        assert all(r["record_id"] != record_id for r in history["records"])
+
+    restored = client.post(f"{API}/records/verdict", headers=access._HEADERS, json={
+        "record_ids": [record_id], "classification": "vulnerability",
+        "comment": "Механизм подтверждён дополнительными данными", "source": "history",
+    })
+    assert restored.status_code == 200
+    card = client.get(f"{API}/records/{record_id}/content", headers=access._HEADERS).json()
+    assert [d["comment"] for d in card["expert_decisions"]] == [
+        "Схема обмана", "После повторной проверки признаков нет",
+        "Механизм подтверждён дополнительными данными",
+    ]
+    assert [d["previous"] for d in card["expert_decisions"]] == [
+        "vulnerability", "fraud_scheme", "not_confirmed",
+    ]
+    vulnerability_history = client.get(f"{API}/queue", headers=access._HEADERS, params={
+        "classification": "vulnerability", "history": "true", "sort": "new",
+    }).json()
+    assert vulnerability_history["records"][0]["record_id"] == record_id
+
     bad = client.post(f"{API}/records/verdict", headers=access._HEADERS, json={
         "record_ids": [record_id], "classification": "not_confirmed", "source": "hack"})
     assert bad.status_code == 422

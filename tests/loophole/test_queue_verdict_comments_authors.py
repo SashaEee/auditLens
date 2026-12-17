@@ -22,7 +22,8 @@ test_db_schema_048.py).
 - legacy-перезапись до 068   → test_update_verdict_freeze_is_idempotent_for_legacy_records,
                                test_classifier_source_falls_back_to_verdict_reason
 - модалка из каталога        → test_modal_block_hidden_without_decisions_field
-- не-эксперт                 → test_queue_endpoint_keeps_expert_gate
+- не-эксперт                 → test_queue_endpoint_keeps_expert_gate,
+                               test_rejected_queue_endpoint_keeps_expert_gate
 """
 from __future__ import annotations
 
@@ -209,7 +210,7 @@ def test_queue_enriches_decisions_with_authors_and_order(session):
     # поздний decided_at → проверяем сортировку по decided_at, а не по id.
     first, second = decision_ids
 
-    records = repo.list_verification_queue(session=session)
+    records = repo.list_verification_queue(history=True, session=session)
     by_id = {r["record_id"]: r for r in records}
     decisions = by_id[record_id]["decisions"]
 
@@ -230,6 +231,18 @@ def test_queue_enriches_decisions_with_authors_and_order(session):
     assert decisions[1]["decided_by"] == "ivanov"
 
 
+def test_queue_history_uses_latest_ccks_decision_date(session):
+    record_id, _ = _seed_record_with_two_decisions(session, sha="sha-history-date")
+
+    records = repo.list_verification_queue(
+        classification="vulnerability", history=True, sort="new", session=session,
+    )
+
+    assert len(records) == 1
+    assert records[0]["record_id"] == record_id
+    assert records[0]["reviewed_at"] == "2026-09-10T15:00:00"
+
+
 def test_queue_record_without_decisions_gets_empty_list(session):
     """Запись без импортов/решений получает пустой массив decisions."""
     record_id = _insert_record(session, sha="sha-empty")
@@ -245,7 +258,7 @@ def test_queue_response_keeps_backward_compatible_contract(session):
     decisions) добавлены; raw_text по-прежнему не отдаётся."""
     _seed_record_with_two_decisions(session, sha="sha-contract")
 
-    record = repo.list_verification_queue(session=session)[0]
+    record = repo.list_verification_queue(history=True, session=session)[0]
     for old_field in ("record_id", "title", "url", "snippet", "domain", "trust_score",
                       "bank_slug", "keyword", "verdict_confidence", "verdict_reason",
                       "status", "published_at", "collected_at", "classified_at"):
@@ -256,8 +269,9 @@ def test_queue_response_keeps_backward_compatible_contract(session):
 
 
 def test_queue_enrichment_uses_single_batch_query(session):
-    """Батч-обогащение без N+1: на список очереди ровно два SELECT —
-    сама очередь и один запрос решений по record_id IN (...)."""
+    """Батч-обогащение без N+1: на список очереди ровно два запроса данных — сама
+    очередь (история начинается с WITH — общий CTE последнего решения по снимку) и один
+    запрос решений по record_id IN (...)."""
     for number in range(3):
         _seed_record_with_two_decisions(session, sha=f"sha-batch-{number}", base=number * 1000)
 
@@ -269,13 +283,13 @@ def test_queue_enrichment_uses_single_batch_query(session):
 
     event.listen(engine, "after_cursor_execute", _count)
     try:
-        records = repo.list_verification_queue(session=session)
+        records = repo.list_verification_queue(history=True, session=session)
     finally:
         event.remove(engine, "after_cursor_execute", _count)
 
     assert len(records) == 3
     assert all(r["decisions"] for r in records), "решения не прикреплены"
-    selects = [s for s in statements if s.lstrip().upper().startswith("SELECT")]
+    selects = [s for s in statements if s.lstrip().upper().startswith(("SELECT", "WITH"))]
     assert len(selects) == 2, f"ожидался один батч-запрос, получено SELECT: {len(selects)}"
     assert "IN (" in selects[-1].upper()
 
@@ -404,7 +418,21 @@ def test_queue_endpoint_keeps_expert_gate():
     assert endpoint, "не найден эндпоинт GET /queue"
     body = _norm(endpoint.group(1))
     gate = body.index(_norm("authorization.require_role(user_id, authorization.ROLE_CCKS_EXPERT"))
-    assert gate < body.index(_norm("repo.list_verification_queue(sort=sort, session=session)"))
+    assert gate < body.index(_norm("repo.list_verification_queue("))
+    assert _norm('return {"records": records, "count": len(records), "total": total}') in body
+
+
+def test_rejected_queue_endpoint_keeps_expert_gate():
+    """Вкладка «Отклонено ЦК»: GET /queue/rejected — fail-closed за той же ролью
+    ccks_expert, что GET /queue; граница роли встречается раньше обращения
+    к репозиторию; ответ — {records, count, total}."""
+    endpoint = re.search(r'@router\.get\("/queue/rejected"\)(.*?)(?=@router\.|\Z)',
+                         _web(), re.DOTALL)
+    assert endpoint, "не найден эндпоинт GET /queue/rejected"
+    body = _norm(endpoint.group(1))
+    gate = body.index(_norm("authorization.require_role(user_id, authorization.ROLE_CCKS_EXPERT"))
+    assert gate < body.index(_norm("repo.list_rejected_queue("))
+    assert gate < body.index(_norm("repo.count_rejected_queue("))
     assert _norm('return {"records": records, "count": len(records), "total": total}') in body
 
 

@@ -178,14 +178,15 @@ def _load_queue_body() -> str:
 
 
 def test_queue_route_switches_synchronously_on_click():
-    """Race-фикс: setView(\"queue\") — синхронно в openContext при клике;
+    """Race-фикс: setView(id) — синхронно в openContext при клике;
     loadQueue не переключает вид из async-завершения fetch (поздний ответ
     не вырывает пользователя обратно в очередь)."""
     body = _load_queue_body()
     assert "setView" not in body
     m = re.search(r"const openContext = \(id\) => \{(.*?)\n  \};", JSX, re.DOTALL)
     assert m, "не найдено тело openContext"
-    assert 'setView("queue")' in m.group(1)
+    assert 'setView(id);' in m.group(1)
+    assert m.group(1).index('setView(id);') < m.group(1).index('loadQueue();')
 
 
 def test_queue_error_clears_denied_state():

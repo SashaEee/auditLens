@@ -499,9 +499,38 @@ mark.lp-hl { background: var(--qhl); color: inherit; border-radius: 2px; padding
   position: sticky; top: 0; z-index: 2; padding: 14px 16px 12px; border-bottom: 1px solid var(--hair);
   background: var(--surface); border-radius: var(--r-lg) var(--r-lg) 0 0; display: flex; flex-direction: column; gap: 10px;
 }
-.lp-qh1 { display: flex; align-items: baseline; gap: 8px; }
+.lp-qh1 { display: flex; align-items: center; gap: 8px; }
 .lp-qh1 b { font-family: var(--serif); font-size: 19px; font-weight: 600; letter-spacing: -.01em; }
-.lp-qh1 span { font-size: 12px; color: var(--ink-3); margin-left: auto; }
+.lp-qh1 > span { font-size: 12px; color: var(--ink-3); margin-left: auto; }
+.lp-qh1 .lp-icb[aria-pressed="true"] { background: var(--select-soft); color: var(--select); }
+/* Листалка очереди: прижата к низу прокручиваемого списка, как шапка — к верху, и
+   видна при любой длине страницы; переносится на узком экране без горизонтальной
+   прокрутки (DESIGN.md §7). */
+.lp-qpager {
+  position: sticky; bottom: 0; z-index: 2; display: flex; flex-wrap: wrap; justify-content: space-between;
+  align-items: center; gap: 8px; padding: 10px 16px; border-top: 1px solid var(--hair);
+  background: var(--surface); border-radius: 0 0 var(--r-lg) var(--r-lg);
+}
+/* Икона сортировки по дате публикации — кнопка .lp-dd у поля «Дата публикации»; встаёт
+   в один ряд с полями ввода. */
+.lp-qsortdate { align-self: flex-end; }
+/* Панель фильтров очереди: контейнер — компоненты фильтров DESIGN.md (.lp-fhead,
+   .lp-search, .lp-frow, .lp-period, .lp-dd, .lp-fchips); .lp-qfilter лишь отделяет её
+   от списка. Поле — подпись в типографике .lp-period (12 px, --ink-3) и готовый контрол.
+   Базовое правило селектора — одно: контрактные тесты читают первое правило. */
+.lp-qfilter { margin-bottom: 12px; }
+.lp-qf { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.lp-qf-l { font-size: 12px; color: var(--ink-3); }
+.lp-qf-grow { flex: 1 1 200px; }
+.lp-qf .lp-search { flex: none; width: 100%; }
+/* Поле «Участник ЦК» — input в виде .lp-dd: как поля ввода каталога, на всю ширину поля. */
+.lp-qfilter input.lp-dd { width: 100%; color: var(--ink); background: var(--paper-2); }
+/* Подсвеченный пункт подсказок (стрелки клавиатуры) — та же подложка выбора, что и hover. */
+.lp-pi-on, .lp-pi-on:hover { background: var(--select-soft); }
+/* Длинный текст чипа (идентификатор участника, запрос) усекается, а не раздвигает панель
+   (DESIGN.md §5: у детей flex — min-width: 0, у длинных строк — overflow-wrap). */
+.lp-qfilter .lp-fchip { max-width: 100%; min-width: 0; }
+.lp-fchip-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lp-qi {
   display: block; width: 100%; text-align: left; padding: 11px 16px 12px; border-bottom: 1px solid var(--hair);
   position: relative; transition: background-color var(--dur-quick);
@@ -520,7 +549,13 @@ mark.lp-hl { background: var(--qhl); color: inherit; border-radius: 2px; padding
   -webkit-backdrop-filter: var(--mat-chrome); backdrop-filter: var(--mat-chrome);
   border-radius: 0 0 var(--r-lg) var(--r-lg);
 }
-.lp-dec-t { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; font-size: 13px; font-weight: 600; }
+/* Полоса панели видна всегда: заголовок, сводка черновика и кнопка «Свернуть» / «Развернуть». */
+.lp-dec-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; }
+.lp-dec-t { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; min-width: 0; font-size: 13px; font-weight: 600; }
+.lp-dec-toggle { flex: none; }
+.lp-dec-body { margin-top: 10px; }
+/* Свёрнутая панель — короткая полоса внизу карточки: текст записи остаётся открытым. */
+.lp-dec.lp-dec-closed { padding-top: 10px; padding-bottom: 10px; }
 .lp-dec-t span { font-weight: 400; font-size: 12px; color: var(--ink-3); }
 .lp-dopts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .lp-dopt {
@@ -784,9 +819,14 @@ mark.lp-hl { background: var(--qhl); color: inherit; border-radius: 2px; padding
 
 /* ── Ширина iframe. Пороги макета заданы по ширине контента; здесь они
    пересчитаны на ширину окна с учётом полей страницы. ────────────────────── */
-@media (max-width: 1100px) {
-  .lp-dopt { padding: 7px 10px; gap: 8px; }
-  .lp-dopt .lp-kbd { display: none; }
+/* Панель решения компактнее в узком (≤ 1100) и в низком (≤ 760) фрейме — ноутбук с
+   масштабированием, телефон на боку: кнопки 40 px, комментарий в две строки, подсказки клавиш скрыты. */
+@media (max-width: 1100px), (max-height: 760px) {
+  .lp-dopt { min-height: 40px; padding: 6px 10px; gap: 8px; }
+  .lp-dopt .lp-kbd, .lp-kh { display: none; }
+  .lp-dec { padding: 12px 20px 14px; }
+  .lp-dec.lp-dec-closed { padding-top: 9px; padding-bottom: 9px; }
+  .lp-dcom { height: 54px; min-height: 44px; padding: 6px 10px; }
 }
 @media (max-width: 916px) {
   .lp-split { grid-template-columns: minmax(0, 1fr); }
@@ -802,8 +842,15 @@ mark.lp-hl { background: var(--qhl); color: inherit; border-radius: 2px; padding
   .lp-qsplit:not(.lp-qsplit-open) .lp-qcard { display: none; }
   .lp-qsplit-open .lp-qlist { display: none; }
   .lp-qlist { position: static; max-height: none; }
-  .lp-dopts { grid-template-columns: 1fr; }
-  .lp-dec { padding: 14px 16px; }
+  /* Варианты решения — в две колонки, «Не подтверждено» — во всю ширину: 88 px вместо трёх
+     строк по 46 px. Диалог вердикта остаётся в одну колонку (базовое правило .lp-dialog). */
+  .lp-dec .lp-dopts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .lp-dec .lp-dopt { min-height: 36px; padding: 5px 8px; }
+  .lp-dec .lp-dopt:last-child { grid-column: 1 / -1; }
+  .lp-dec { padding: 10px 16px 12px; }
+  .lp-dec.lp-dec-closed { padding-top: 8px; padding-bottom: 8px; }
+  .lp-dec-body, .lp-dec-f { margin-top: 8px; }
+  .lp-dcom { height: 52px; padding: 5px 10px; }
   .lp-kh, .lp-dopt .lp-kbd { display: none; }
 }
 @media (max-width: 816px) {
@@ -833,6 +880,10 @@ mark.lp-hl { background: var(--qhl); color: inherit; border-radius: 2px; padding
   .lp-fbtn { display: inline-flex; }
   .lp-fhead { padding: 14px 14px 12px; }
   .lp-rd-head, .lp-qcard .lp-rd-head { top: 47px; }
+  .lp-qf-grow { flex-basis: 100%; }
+  /* Даты и икона сортировки — в один ряд: поля дат делят строку с иконой. */
+  .lp-qf-date { flex: 1 1 calc(100% - 76px); }
+  .lp-qf-date .lp-period input { flex: 1 1 100px; min-width: 0; }
 }
 @media (max-width: 592px) {
   .lp-rd-acts .lp-lbl { display: none; }
@@ -849,12 +900,22 @@ mark.lp-hl { background: var(--qhl); color: inherit; border-radius: 2px; padding
   .lp-kpi .lp-kv { margin-top: 6px; font-size: 22px; }
   .lp-kpi .lp-ks { display: none; }
 }
+/* Самые узкие телефоны (≤ 352): двум колонкам не хватает места для «Мошеннической схемы»,
+   варианты решения — в одну колонку. */
+@media (max-width: 352px) {
+  .lp-dec .lp-dopts { grid-template-columns: 1fr; }
+  /* Пояснение заголовка в раскрытой панели здесь занимает три строки — скрыто; сводка
+     черновика в свёрнутой полосе остаётся. */
+  .lp-dec:not(.lp-dec-closed) .lp-dec-t span { display: none; }
+}
 @media (pointer: coarse) {
   .lp-seg-btn, .lp-tab, .lp-icb, .lp-dd, .lp-btn-sm, .lp-btn-text, .lp-opt, .lp-sg { position: relative; }
   .lp-seg-btn::after, .lp-tab::after, .lp-icb::after, .lp-dd::after, .lp-btn-sm::after, .lp-btn-text::after, .lp-opt::after, .lp-sg::after {
     content: ""; position: absolute; inset: -7px -2px;
   }
   .lp-hi-del { opacity: 1; }
+  /* Кнопки решения на сенсорном экране — не ниже 40 px (в две колонки они соседние, ::after не расширяется). */
+  .lp-dopt { min-height: 40px; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
